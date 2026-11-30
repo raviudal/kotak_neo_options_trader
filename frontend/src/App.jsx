@@ -464,6 +464,7 @@ export default function App() {
         isOpen={optionChainOpen}
         onClose={() => setOptionChainOpen(false)}
         niftySpot={niftyData?.spot}
+        sensexSpot={sensexData?.spot}
       />
 
       <OrderBookModal

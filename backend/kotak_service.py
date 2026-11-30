@@ -709,6 +709,85 @@ class KotakNeoManager:
                     continue
         return 0.0
 
+    def get_batch_quotes(self, instruments: List[Dict[str, str]]) -> Dict[str, Dict[str, Any]]:
+        """
+        Fetches full live quotes (LTP, OI, Volume, OHLC, Net Change) for up to 50 instruments
+        in a SINGLE HTTP request to Kotak Neo to avoid burdening the API.
+        instruments = [{"segment": "nse_fo", "token": "47837", "symbol": "NIFTY..."}, ...]
+        Returns dict keyed by both token and symbol.
+        """
+        if not self.is_connected or not self.trade_token or not instruments:
+            return {}
+
+        results = {}
+        chunk_size = 40
+        import urllib.parse
+
+        for i in range(0, len(instruments), chunk_size):
+            chunk = instruments[i:i + chunk_size]
+            query_items = []
+            for item in chunk:
+                seg = item.get("segment") or item.get("exchange_segment") or "nse_fo"
+                tok = str(item.get("token") or item.get("instrument_token") or "").strip()
+                sym = str(item.get("symbol") or item.get("trading_symbol") or "").strip()
+                if tok:
+                    query_items.append(f"{seg}|{tok}")
+                elif sym:
+                    query_items.append(f"{seg}|{sym}")
+
+            if not query_items:
+                continue
+
+            query_str = ",".join(query_items)
+            neo_symbol = urllib.parse.quote(query_str)
+
+            for endpoint in [
+                f"script-details/1.0/quotes/neosymbol/{neo_symbol}/all",
+                f"script-details/1.0/quotes/neosymbol/{neo_symbol}"
+            ]:
+                try:
+                    url = f"{self.base_url}{endpoint}"
+                    r = self.http_session.get(url, headers=self.get_auth_headers(is_quote=True), timeout=4.5)
+                    if r.status_code == 200:
+                        data = r.json()
+                        data_list = data if isinstance(data, list) else (data.get("data") or data.get("result") or [])
+                        if isinstance(data_list, list):
+                            for q in data_list:
+                                if not isinstance(q, dict):
+                                    continue
+                                tok = str(q.get("instrumentToken") or q.get("token") or q.get("tok") or q.get("pSymbol") or "").strip()
+                                sym = str(q.get("tradingSymbol") or q.get("symbol") or q.get("trdSym") or "").strip()
+                                ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
+                                
+                                ltp_val = float(q.get("ltp") or q.get("lastPrice") or q.get("lp") or q.get("close") or ohlc.get("close") or 0.0)
+                                oi_val = int(float(q.get("openInterest") or q.get("oi") or q.get("dOpenInterest") or 0))
+                                vol_val = int(float(q.get("volume") or q.get("vol") or q.get("v") or q.get("trdVol") or 0))
+                                chg_val = float(q.get("change") or q.get("netChange") or q.get("chg") or 0.0)
+                                pct_chg = float(q.get("per_change") or q.get("percentChange") or q.get("pctChange") or 0.0)
+
+                                q_dict = {
+                                    "ltp": round(ltp_val, 2),
+                                    "oi": oi_val,
+                                    "volume": vol_val,
+                                    "change": round(chg_val, 2),
+                                    "pct_change": round(pct_chg, 2),
+                                    "open": float(ohlc.get("open") or 0.0),
+                                    "high": float(ohlc.get("high") or 0.0),
+                                    "low": float(ohlc.get("low") or 0.0),
+                                    "prev_close": float(ohlc.get("close") or 0.0),
+                                    "is_live": True
+                                }
+                                if tok:
+                                    results[tok] = q_dict
+                                if sym:
+                                    results[sym] = q_dict
+                        if results:
+                            break
+                except Exception as e:
+                    logger.debug(f"Error in batch quotes request: {e}")
+
+        return results
+
     def get_order_book(self) -> List[Dict[str, Any]]:
         """Fetches live order book from Kotak Neo API"""
         if not self.is_connected or not self.trade_token:

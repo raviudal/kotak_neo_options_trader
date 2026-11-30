@@ -500,9 +500,63 @@ def get_market_strikes(expiry: Optional[str] = Query(None), underlying: str = Qu
     master = InstrumentMaster.get_instance()
     return master.get_strikes(expiry, underlying=underlying)
 
+def _calc_option_iv(price: float, spot: float, strike: float, dte: float, is_call: bool, r: float = 0.07) -> float:
+    """Calculates Implied Volatility (IV) via Black-Scholes bisection model in microseconds"""
+    if price <= 0 or spot <= 0 or strike <= 0 or dte <= 0:
+        return 0.0
+    import math
+    intrinsic = max(0.0, spot - strike if is_call else strike - spot)
+    if price <= intrinsic:
+        return 0.0
+    t = max(0.001, dte / 365.0)
+    low, high = 0.01, 3.5
+    for _ in range(20):
+        mid = (low + high) / 2.0
+        d1 = (math.log(spot / strike) + (r + 0.5 * mid ** 2) * t) / (mid * math.sqrt(t))
+        d2 = d1 - mid * math.sqrt(t)
+        cdf_d1 = (1.0 + math.erf(d1 / math.sqrt(2.0))) / 2.0
+        cdf_d2 = (1.0 + math.erf(d2 / math.sqrt(2.0))) / 2.0
+        if is_call:
+            p = spot * cdf_d1 - strike * math.exp(-r * t) * cdf_d2
+        else:
+            p = strike * math.exp(-r * t) * (1.0 - cdf_d2) - spot * (1.0 - cdf_d1)
+        if abs(p - price) < 0.1:
+            return round(mid * 100.0, 1)
+        if p < price:
+            low = mid
+        else:
+            high = mid
+    return round(mid * 100.0, 1)
+
+def _compute_max_pain(strikes: List[float], ce_oi_map: Dict[float, int], pe_oi_map: Dict[float, int]) -> float:
+    """Calculates Max Pain strike (strike minimizing total expiry payoff for option sellers)"""
+    if not strikes:
+        return 0.0
+    min_pain = float("inf")
+    max_pain_strike = strikes[0]
+    for s in strikes:
+        pain = 0.0
+        for k in strikes:
+            pain += ce_oi_map.get(k, 0) * max(0.0, s - k)
+            pain += pe_oi_map.get(k, 0) * max(0.0, k - s)
+        if pain < min_pain:
+            min_pain = pain
+            max_pain_strike = s
+    return max_pain_strike
+
 @app.get("/api/market/chain")
-def get_option_chain(expiry: Optional[str] = Query(None), count: int = Query(10), underlying: str = Query("NIFTY"), user: dict = Depends(get_current_user)):
-    """Returns current active strikes and spot from master scrip and live prices"""
+def get_option_chain(
+    expiry: Optional[str] = Query(None),
+    count: int = Query(10),
+    underlying: str = Query("NIFTY"),
+    user: dict = Depends(get_current_user)
+):
+    """
+    Returns enriched live Option Chain data including:
+    LTP, Open Interest (OI), Volume, Net Change, IV, Intrinsic & Time Value,
+    PCR (Put-Call Ratio), Max Pain strike, and ATM/ITM indicators.
+    Efficiently queries Kotak Neo in a single batch request to avoid API rate-limits.
+    """
     manager = KotakNeoManager.get_instance(user["id"])
 
     from backend.instrument_master import InstrumentMaster
@@ -512,8 +566,132 @@ def get_option_chain(expiry: Optional[str] = Query(None), count: int = Query(10)
     default_spot = 80000.0 if is_sensex else 25100.0
     live_spot = market_engine.sensex_spot if is_sensex else market_engine.nifty_spot
     spot = live_spot or default_spot
+
     snapshot = master.get_option_chain_snapshot(spot, expiry, count, underlying=u)
+    exp_code = snapshot.get("expiry")
+    chain_rows = snapshot.get("chain", [])
+
+    # Collect instruments for single batch quote request
+    batch_instruments = []
+    seg = "bse_fo" if is_sensex else "nse_fo"
+    for row in chain_rows:
+        if row.get("ce"):
+            batch_instruments.append({"segment": seg, "token": row["ce"]["token"], "symbol": row["ce"]["trading_symbol"]})
+        if row.get("pe"):
+            batch_instruments.append({"segment": seg, "token": row["pe"]["token"], "symbol": row["pe"]["trading_symbol"]})
+
+    # Fetch live quotes in a single batch request from Kotak Neo if connected
+    batch_quotes = {}
+    if manager.is_connected and batch_instruments:
+        try:
+            batch_quotes = manager.get_batch_quotes(batch_instruments)
+            for k, q in batch_quotes.items():
+                if q.get("ltp") and q["ltp"] > 0:
+                    market_engine.symbol_ltp_cache[k] = q["ltp"]
+        except Exception as e:
+            logger.debug(f"Batch quotes fetch error in option chain: {e}")
+
+    # Calculate DTE for IV
+    dte = 2.0
+    exp_dict = master.expiries.get(u, {})
+    if exp_code and exp_code in exp_dict:
+        exp_info = exp_dict[exp_code]
+        exp_dt = exp_info.get("dt")
+        if exp_dt:
+            from datetime import date
+            cur_d = date.today()
+            exp_d = exp_dt.date() if hasattr(exp_dt, "date") else exp_dt
+            diff = (exp_d - cur_d).days
+            dte = max(0.35, float(diff) + 0.35)
+
+    total_ce_oi = 0
+    total_pe_oi = 0
+    total_ce_vol = 0
+    total_pe_vol = 0
+    ce_oi_map = {}
+    pe_oi_map = {}
+    strikes_list = []
+
+    # Enrich each strike row
+    for row in chain_rows:
+        stk = float(row["strike"])
+        strikes_list.append(stk)
+
+        for side, is_call in [("ce", True), ("pe", False)]:
+            inst = row.get(side)
+            if not inst:
+                continue
+
+            tok = str(inst.get("token") or "")
+            sym = str(inst.get("trading_symbol") or "")
+            q = batch_quotes.get(tok) or batch_quotes.get(sym) or {}
+
+            # 1. LTP
+            ltp = q.get("ltp") or market_engine.get_option_price(sym, stk, "CE" if is_call else "PE", tok)
+            if ltp <= 0:
+                ltp = master.estimate_option_price(spot, stk, "CE" if is_call else "PE", exp_code, u)
+            ltp = round(float(ltp), 2)
+
+            # 2. OI (Open Interest)
+            oi = q.get("oi") or inst.get("open_interest") or 0
+
+            # 3. Volume
+            volume = q.get("volume") or 0
+
+            # 4. Base Price & Net Change
+            base_p = float(inst.get("base_price") or 0.0)
+            if q.get("change") is not None and abs(q.get("change")) > 0:
+                change = round(float(q["change"]), 2)
+                pct_change = round(float(q.get("pct_change") or 0.0), 2)
+            elif base_p > 0:
+                change = round(ltp - base_p, 2)
+                pct_change = round((change / base_p) * 100.0, 2)
+            else:
+                change = 0.0
+                pct_change = 0.0
+
+            # 5. Intrinsic & Time Value
+            intrinsic = max(0.0, round(spot - stk if is_call else stk - spot, 2))
+            time_value = max(0.0, round(ltp - intrinsic, 2))
+
+            # 6. Implied Volatility (IV)
+            iv = _calc_option_iv(ltp, spot, stk, dte, is_call)
+
+            # Save back into inst dict
+            inst["ltp"] = ltp
+            inst["oi"] = oi
+            inst["volume"] = volume
+            inst["change"] = change
+            inst["pct_change"] = pct_change
+            inst["intrinsic"] = intrinsic
+            inst["time_value"] = time_value
+            inst["iv"] = iv
+            inst["is_itm"] = (stk < spot) if is_call else (stk > spot)
+
+            if is_call:
+                total_ce_oi += oi
+                total_ce_vol += volume
+                ce_oi_map[stk] = oi
+            else:
+                total_pe_oi += oi
+                total_pe_vol += volume
+                pe_oi_map[stk] = oi
+
+    # PCR (Put Call Ratio)
+    pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 1.0
+
+    # Max Pain Strike
+    max_pain = _compute_max_pain(strikes_list, ce_oi_map, pe_oi_map)
+
     snapshot["is_live"] = market_engine.is_live and manager.is_connected
+    snapshot["total_ce_oi"] = total_ce_oi
+    snapshot["total_pe_oi"] = total_pe_oi
+    snapshot["total_ce_vol"] = total_ce_vol
+    snapshot["total_pe_vol"] = total_pe_vol
+    snapshot["pcr"] = pcr
+    snapshot["max_pain"] = max_pain
+    snapshot["underlying"] = u
+
     return snapshot
 
 @app.get("/api/market/option-quote")

@@ -88,7 +88,21 @@ def download_scrip_csv(consumer_key: Optional[str] = None, segment: str = "nse_f
     return False
 
 class Instrument:
-    def __init__(self, token: str, symbol: str, strike: float, option_type: str, expiry_code: str, expiry_date: str, lot_size: int = 65, tick_size: float = 0.05, underlying: str = "NIFTY", exchange_segment: str = "nse_fo"):
+    def __init__(
+        self,
+        token: str,
+        symbol: str,
+        strike: float,
+        option_type: str,
+        expiry_code: str,
+        expiry_date: str,
+        lot_size: int = 65,
+        tick_size: float = 0.05,
+        underlying: str = "NIFTY",
+        exchange_segment: str = "nse_fo",
+        open_interest: int = 0,
+        base_price: float = 0.0
+    ):
         self.token = token
         self.trading_symbol = symbol
         self.strike = strike
@@ -99,6 +113,8 @@ class Instrument:
         self.tick_size = tick_size
         self.underlying = underlying.upper()
         self.exchange_segment = exchange_segment
+        self.open_interest = open_interest
+        self.base_price = base_price
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -111,7 +127,9 @@ class Instrument:
             "lot_size": self.lot_size,
             "tick_size": self.tick_size,
             "underlying": self.underlying,
-            "exchange_segment": self.exchange_segment
+            "exchange_segment": self.exchange_segment,
+            "open_interest": self.open_interest,
+            "base_price": round(self.base_price, 2)
         }
 
 class InstrumentMaster:
@@ -189,6 +207,17 @@ class InstrumentMaster:
                         except Exception:
                             lot_size = 65
 
+                        try:
+                            oi_val = int(float(row.get("dOpenInterest ") or row.get("dOpenInterest") or 0))
+                        except Exception:
+                            oi_val = 0
+
+                        try:
+                            bp_raw = float(row.get("pScripBasePrice") or 0.0)
+                            base_p = max(0.0, bp_raw / 100.0)
+                        except Exception:
+                            base_p = 0.0
+
                         inst = Instrument(
                             token=token,
                             symbol=trd_sym,
@@ -199,7 +228,9 @@ class InstrumentMaster:
                             lot_size=lot_size,
                             tick_size=0.05,
                             underlying="NIFTY",
-                            exchange_segment="nse_fo"
+                            exchange_segment="nse_fo",
+                            open_interest=oi_val,
+                            base_price=base_p
                         )
 
                         self.instruments_by_token[token] = inst
@@ -276,6 +307,17 @@ class InstrumentMaster:
                         except Exception:
                             lot_size = 20
 
+                        try:
+                            oi_val = int(float(row.get("dOpenInterest ") or row.get("dOpenInterest") or 0))
+                        except Exception:
+                            oi_val = 0
+
+                        try:
+                            bp_raw = float(row.get("pScripBasePrice") or 0.0)
+                            base_p = max(0.0, bp_raw / 100.0)
+                        except Exception:
+                            base_p = 0.0
+
                         inst = Instrument(
                             token=token,
                             symbol=trd_sym,
@@ -286,7 +328,9 @@ class InstrumentMaster:
                             lot_size=lot_size,
                             tick_size=0.05,
                             underlying="SENSEX",
-                            exchange_segment="bse_fo"
+                            exchange_segment="bse_fo",
+                            open_interest=oi_val,
+                            base_price=base_p
                         )
 
                         self.instruments_by_token[token] = inst
@@ -452,6 +496,8 @@ class InstrumentMaster:
             chain.append({
                 "strike": stk,
                 "is_atm": (stk == atm_strike),
+                "is_ce_itm": (stk < spot_price),
+                "is_pe_itm": (stk > spot_price),
                 "ce": ce_inst.to_dict() if ce_inst else None,
                 "pe": pe_inst.to_dict() if pe_inst else None
             })
