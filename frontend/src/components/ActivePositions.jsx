@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Activity, ShieldAlert, CheckCircle2, AlertOctagon, XCircle, ArrowUpRight, ArrowDownRight, Clock, ChevronDown, ChevronUp, RefreshCw, Edit2, Check, X, Trash2, AlertTriangle, ArrowRight } from 'lucide-react';
 import { api } from '../services/api';
 
