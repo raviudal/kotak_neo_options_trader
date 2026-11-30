@@ -7,6 +7,8 @@ export default function Navbar({
   kotakStatus, 
   niftyData, 
   serverHealth,
+  tradingMode = 'LIVE',
+  onToggleTradingMode,
   onOpenKotakModal, 
   onOpen2FAModal, 
   onOpenOrderBook,
@@ -32,6 +34,25 @@ export default function Navbar({
               <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
                 PRO
               </span>
+              {tradingMode === 'PAPER' ? (
+                <button
+                  type="button"
+                  onClick={onToggleTradingMode}
+                  title="Click to toggle to Live Trading"
+                  className="text-[10px] font-mono font-black px-2 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-300 cursor-pointer hover:bg-purple-200 transition-colors"
+                >
+                  📝 PAPER
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onToggleTradingMode}
+                  title="Click to toggle to Paper Trading"
+                  className="text-[10px] font-mono font-black px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 border border-emerald-300 cursor-pointer hover:bg-emerald-200 transition-colors"
+                >
+                  🚀 LIVE
+                </button>
+              )}
             </div>
             <p className="text-[11px] font-medium text-slate-500 hidden sm:block">Kotak Neo Options & Index SL Engine</p>
           </div>

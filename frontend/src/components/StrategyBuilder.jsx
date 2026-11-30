@@ -26,7 +26,8 @@ export default function StrategyBuilder({
   wsClient = null, 
   kotakStatus = null,
   onOpenKotakModal = null,
-  onStrategyCreated 
+  onStrategyCreated,
+  isPaperMode = false
 }) {
   const [underlying, setUnderlying] = useState('NIFTY'); // 'NIFTY' | 'SENSEX'
   const [strategyType, setStrategyType] = useState('BULL_PUT_CREDIT');
@@ -678,8 +679,8 @@ export default function StrategyBuilder({
       }
     }
 
-    // Safeguard Check: Warn if available margin is insufficient
-    if (availableMargin !== null && availableMargin < marginRequired) {
+    // Safeguard Check: Warn if available margin is insufficient (Live trading only)
+    if (!isPaperMode && availableMargin !== null && availableMargin < marginRequired) {
       const shortfall = Math.round(marginRequired - availableMargin);
       const proceed = window.confirm(
         `⚠️ INSUFFICIENT MARGIN WARNING\n\n` +
@@ -699,6 +700,7 @@ export default function StrategyBuilder({
         name: strategyName,
         strategy_type: strategyType,
         underlying: underlying,
+        is_paper: isPaperMode,
         sl_target_type: slTargetType,
         strategy_sl_value: slTargetType === 'STRATEGY_LTP' ? parseFloat(strategySLValue) : null,
         index_sl_price: slTargetType === 'INDEX' ? parseFloat(indexSL) : 0,
@@ -733,7 +735,10 @@ export default function StrategyBuilder({
       const slMsg = slTargetType === 'STRATEGY_LTP'
         ? `Strategy LTP Candle Close SL @ ₹${res.strategy_sl_value ?? strategySLValue} (${candleInterval || 5}m)`
         : `Index SL @ ${res.index_sl_price}`;
-      setSuccess(`Strategy "${res.name}" successfully placed on Kotak Neo with ${slMsg}!`);
+      const successMsg = isPaperMode
+        ? `[PAPER] Strategy "${res.name}" successfully deployed in simulation with ${slMsg}! Zero broker orders sent.`
+        : `Strategy "${res.name}" successfully placed on Kotak Neo with ${slMsg}!`;
+      setSuccess(successMsg);
       if (res.execution && Array.isArray(res.execution)) {
         setOrderResults(res.execution);
       }
@@ -1713,17 +1718,21 @@ export default function StrategyBuilder({
           </div>
         )}
 
-        {/* Submit Deploy Button (Sensibull Blue) */}
+        {/* Submit Deploy Button (Sensibull Blue / Paper Purple) */}
         <button
           type="submit"
           disabled={loading || legs.length === 0}
-          className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wide rounded-lg shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+          className={`w-full py-3 px-4 font-bold text-xs uppercase tracking-wide rounded-lg shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${
+            isPaperMode
+              ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-purple-600/20'
+              : 'bg-blue-600 hover:bg-blue-700 text-white'
+          } disabled:opacity-50`}
         >
           {loading ? (
-            <span>Placing Orders on Kotak Neo...</span>
+            <span>{isPaperMode ? 'Deploying Paper Strategy in Simulation...' : 'Placing Orders on Kotak Neo...'}</span>
           ) : (
             <>
-              <span>Deploy Strategy & Place Real Orders on Kotak Neo</span>
+              <span>{isPaperMode ? '⚡ Deploy Paper Strategy (Simulated • No Broker Orders)' : 'Deploy Strategy & Place Real Orders on Kotak Neo'}</span>
               <ChevronRight className="w-4 h-4" />
             </>
           )}

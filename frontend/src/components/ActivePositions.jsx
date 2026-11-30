@@ -2,12 +2,23 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Activity, ShieldAlert, CheckCircle2, AlertOctagon, XCircle, ArrowUpRight, ArrowDownRight, Clock, ChevronDown, ChevronUp, RefreshCw, Edit2, Check, X, Trash2, AlertTriangle, ArrowRight } from 'lucide-react';
 import { api } from '../services/api';
 
-export default function ActivePositions({ liveStrategies, historicalStrategies, ltpCache = {}, onRefresh }) {
+export default function ActivePositions({ liveStrategies, historicalStrategies, ltpCache = {}, onRefresh, isPaperMode = false }) {
   const [activeTab, setActiveTab] = useState('ACTIVE'); // 'ACTIVE' or 'HISTORY'
   const [historyFilter, setHistoryFilter] = useState('TODAY'); // 'TODAY' or 'ALL'
   const [closingId, setClosingId] = useState(null);
   const [syncingId, setSyncingId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
+
+  // Filter strategies based on current trading mode (Paper vs Live)
+  const filteredLiveStrategies = useMemo(() => {
+    if (!Array.isArray(liveStrategies)) return [];
+    return liveStrategies.filter(strat => isPaperMode ? Boolean(strat.is_paper) : !strat.is_paper);
+  }, [liveStrategies, isPaperMode]);
+
+  const filteredHistoricalStrategies = useMemo(() => {
+    if (!Array.isArray(historicalStrategies)) return [];
+    return historicalStrategies.filter(strat => isPaperMode ? Boolean(strat.is_paper) : !strat.is_paper);
+  }, [historicalStrategies, isPaperMode]);
 
   // Present date string in local format (YYYY-MM-DD)
   const todayStr = useMemo(() => {
@@ -20,19 +31,18 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
 
   // Filter historical strategies for today
   const todayHistoryStrategies = useMemo(() => {
-    if (!Array.isArray(historicalStrategies)) return [];
-    return historicalStrategies.filter(strat => {
+    return filteredHistoricalStrategies.filter(strat => {
       const c1 = strat.closed_at || '';
       const c2 = strat.created_at || '';
       return c1.startsWith(todayStr) || c2.startsWith(todayStr);
     });
-  }, [historicalStrategies, todayStr]);
+  }, [filteredHistoricalStrategies, todayStr]);
 
   // Displayed historical strategies based on filter
   const displayedHistoricalStrategies = useMemo(() => {
-    if (historyFilter === 'ALL') return historicalStrategies || [];
+    if (historyFilter === 'ALL') return filteredHistoricalStrategies;
     return todayHistoryStrategies;
-  }, [historyFilter, historicalStrategies, todayHistoryStrategies]);
+  }, [historyFilter, filteredHistoricalStrategies, todayHistoryStrategies]);
 
   // Total Realized PnL for Today's closed strategies
   const totalTodayRealizedPnL = useMemo(() => {
@@ -207,12 +217,16 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
     }
   };
 
-  const handleClose = async (id) => {
-    if (!window.confirm("Are you sure you want to square off all legs of this strategy immediately on Kotak Neo?")) return;
+  const handleClose = async (id, isStratPaper = false) => {
+    const isPaper = isStratPaper || isPaperMode;
+    const confirmMsg = isPaper
+      ? `Are you sure you want to square off all legs of Paper Strategy #${id} in simulation?`
+      : "Are you sure you want to square off all legs of this strategy immediately on Kotak Neo?";
+    if (!window.confirm(confirmMsg)) return;
     setClosingId(id);
     try {
       const res = await api.closeStrategy(id);
-      alert(res.message || "Strategy squared off successfully on Kotak Neo!");
+      alert(res.message || (isPaper ? "Paper strategy squared off in simulation!" : "Strategy squared off successfully on Kotak Neo!"));
       if (onRefresh) onRefresh();
     } catch (e) {
       alert("Error closing strategy: " + e.message);
@@ -271,7 +285,7 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
     setExpandedId(expandedId === id ? null : id);
   };
 
-  const totalActivePnL = liveStrategies?.reduce((acc, strat) => {
+  const totalActivePnL = filteredLiveStrategies?.reduce((acc, strat) => {
     let stratPnl = strat.total_pnl || 0;
     if (strat.legs && strat.legs.length > 0) {
       let calcPnl = 0;
@@ -299,7 +313,7 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
           </div>
           <div>
             <h3 className="text-sm font-bold text-slate-900">Positions & Stop Loss Tracker</h3>
-            <p className="text-xs text-slate-500">Live tick-by-tick risk management</p>
+            <p className="text-xs text-slate-500">Live tick-by-tick risk management {isPaperMode && <span className="font-bold text-purple-600">(Paper Simulation)</span>}</p>
           </div>
         </div>
 
@@ -314,7 +328,7 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Active ({liveStrategies?.length || 0})
+              Active ({filteredLiveStrategies?.length || 0})
             </button>
             <button
               onClick={() => setActiveTab('HISTORY')}
@@ -355,12 +369,12 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
       {/* --- ACTIVE STRATEGIES LIST --- */}
       {activeTab === 'ACTIVE' && (
         <div className="space-y-3">
-          {!liveStrategies || liveStrategies.length === 0 ? (
+          {!filteredLiveStrategies || filteredLiveStrategies.length === 0 ? (
             <div className="py-10 text-center text-slate-400 font-medium text-xs bg-slate-50 border border-dashed border-slate-200 rounded-lg">
-              No active strategies running. Use the strategy builder to deploy a spread.
+              {isPaperMode ? 'No active paper trading strategies. Deploy a simulated spread or naked option above.' : 'No active strategies running. Use the strategy builder to deploy a spread.'}
             </div>
           ) : (
-            liveStrategies.map((strat) => {
+            filteredLiveStrategies.map((strat) => {
               let pnl = strat.total_pnl || 0;
               if (strat.legs && strat.legs.length > 0) {
                 let calcPnl = 0;
@@ -396,6 +410,11 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
                         <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
                           {strat.strategy_type}
                         </span>
+                        {Boolean(strat.is_paper) && (
+                          <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-300">
+                            PAPER
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-500 mt-1 font-medium">
                         <span>
@@ -484,7 +503,7 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
 
                       {/* Square Off Button */}
                       <button
-                        onClick={() => handleClose(strat.id)}
+                        onClick={() => handleClose(strat.id, Boolean(strat.is_paper))}
                         disabled={closingId === strat.id}
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white shadow-sm text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
                       >

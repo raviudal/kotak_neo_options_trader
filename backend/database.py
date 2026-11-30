@@ -158,6 +158,8 @@ def init_db():
             "ALTER TABLE strategies ADD COLUMN candle_interval INTEGER DEFAULT 0;",
             "ALTER TABLE strategies ADD COLUMN sl_target_type TEXT DEFAULT 'INDEX';",
             "ALTER TABLE strategies ADD COLUMN strategy_sl_value REAL;",
+            "ALTER TABLE strategies ADD COLUMN is_paper INTEGER DEFAULT 0;",
+            "ALTER TABLE strategy_legs ADD COLUMN is_paper INTEGER DEFAULT 0;",
             "ALTER TABLE kotak_config ADD COLUMN client_name TEXT;"
         ]:
             try:

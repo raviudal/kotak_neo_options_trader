@@ -131,6 +131,7 @@ class StrategyCreateRequest(BaseModel):
     sl_target_type: Optional[str] = "INDEX"    # 'INDEX' or 'STRATEGY_LTP'
     strategy_sl_value: Optional[float] = None  # Trigger value for Strategy LTP SL
     underlying: Optional[str] = "NIFTY"
+    is_paper: Optional[bool] = False
     legs: List[StrategyLegInput]
 
 class StrategyUpdateSLRequest(BaseModel):
@@ -182,6 +183,7 @@ class NakedOrderRequest(BaseModel):
     sl_order_type: Optional[str] = "SL"     # "SL" or "SL-M"
     sl_trigger_price: float = 0.0           # Stop loss trigger price
     sl_limit_price: Optional[float] = 0.0   # Stop loss limit price
+    is_paper: Optional[bool] = False
     tag: Optional[str] = None
 
 # --- Authentication Endpoints ---
@@ -406,10 +408,6 @@ def _enrich_strategy_pnl(strat_dict: dict) -> dict:
 
 @app.get("/api/strategies")
 def list_strategies(user: dict = Depends(get_current_user)):
-    manager = KotakNeoManager.get_instance(user["id"])
-    if not manager.is_connected:
-        raise HTTPException(status_code=403, detail="Kotak Neo login required to access strategies")
-
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
@@ -506,8 +504,6 @@ def get_market_strikes(expiry: Optional[str] = Query(None), underlying: str = Qu
 def get_option_chain(expiry: Optional[str] = Query(None), count: int = Query(10), underlying: str = Query("NIFTY"), user: dict = Depends(get_current_user)):
     """Returns current active strikes and spot from master scrip and live prices"""
     manager = KotakNeoManager.get_instance(user["id"])
-    if not manager.is_connected:
-        raise HTTPException(status_code=403, detail="Kotak Neo login required")
 
     from backend.instrument_master import InstrumentMaster
     master = InstrumentMaster.get_instance()
@@ -517,7 +513,7 @@ def get_option_chain(expiry: Optional[str] = Query(None), count: int = Query(10)
     live_spot = market_engine.sensex_spot if is_sensex else market_engine.nifty_spot
     spot = live_spot or default_spot
     snapshot = master.get_option_chain_snapshot(spot, expiry, count, underlying=u)
-    snapshot["is_live"] = market_engine.is_live
+    snapshot["is_live"] = market_engine.is_live and manager.is_connected
     return snapshot
 
 @app.get("/api/market/option-quote")
@@ -764,13 +760,16 @@ def test_itc_order(user: dict = Depends(get_current_user)):
 @app.post("/api/orders/naked")
 def place_naked_order(req: NakedOrderRequest, background_tasks: BackgroundTasks, user: dict = Depends(get_current_user)):
     """
-    Executes a single-leg Naked Option trade (Buy or Sell) on Kotak Neo,
-    and immediately places a broker Stop-Loss (SL / SL-M) order directly with the broker.
+    Executes a single-leg Naked Option trade (Buy or Sell) on Kotak Neo (or in Paper Simulation),
+    and immediately places a broker Stop-Loss (SL / SL-M) order directly with the broker (or simulated).
     Records the position in active strategies for live PnL and exit tracking.
     """
-    manager = KotakNeoManager.get_instance(user["id"])
-    if not manager.is_connected:
-        raise HTTPException(status_code=403, detail="Kotak Neo login required to place orders.")
+    is_paper = bool(getattr(req, "is_paper", False))
+    manager = None
+    if not is_paper:
+        manager = KotakNeoManager.get_instance(user["id"])
+        if not manager.is_connected:
+            raise HTTPException(status_code=403, detail="Kotak Neo login required to place live orders.")
 
     from backend.instrument_master import InstrumentMaster
     master = InstrumentMaster.get_instance()
@@ -830,28 +829,65 @@ def place_naked_order(req: NakedOrderRequest, background_tasks: BackgroundTasks,
             INSERT INTO strategies
             (user_id, name, strategy_type, index_symbol, index_sl_price, index_sl_condition,
              entry_index_price, net_premium, max_profit, max_loss, total_lots,
-             index_sl_mode, candle_interval, sl_target_type, strategy_sl_value, order_status, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             index_sl_mode, candle_interval, sl_target_type, strategy_sl_value, order_status, status, is_paper)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             user["id"], strat_name, strat_type, u, 0.0,
             "LESS_THAN_OR_EQUAL" if is_buy else "GREATER_THAN_OR_EQUAL",
             market_engine.sensex_spot if is_sensex else market_engine.nifty_spot,
             net_prem, max_prof, max_ls, req.lots or 1,
-            "LIVE", 0, "BROKER_SL", req.sl_trigger_price, "ROUTING", "ACTIVE"
+            "LIVE", 0, "BROKER_SL", req.sl_trigger_price, "ROUTING", "ACTIVE", 1 if is_paper else 0
         ))
         strat_id = cursor.lastrowid
 
         cursor.execute("""
             INSERT INTO strategy_legs
             (strategy_id, instrument_token, trading_symbol, strike, option_type, action,
-             quantity, entry_price, exchange_segment, status, execution_status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'ROUTING')
+             quantity, entry_price, exchange_segment, status, execution_status, is_paper)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'ROUTING', ?)
         """, (
             strat_id, token, symbol, req.strike, req.option_type, action_norm,
-            quantity, live_ltp, seg
+            quantity, live_ltp, seg, 1 if is_paper else 0
         ))
         leg_id = cursor.lastrowid
         conn.commit()
+
+    # If Paper Trading: simulate fills immediately without touching Kotak Neo broker API
+    if is_paper:
+        ts_now = int(time.time() * 1000)
+        entry_order_id = f"PAPER_{ts_now}"
+        sl_order_id = f"PAPER_SL_{ts_now}" if req.enable_sl else None
+        fill_price = float(req.limit_price or req.price or live_ltp)
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE strategy_legs
+                SET order_id = ?, exit_order_id = ?, entry_price = ?, status = 'OPEN',
+                    execution_status = 'SUCCESS', execution_message = 'Simulated Paper Order'
+                WHERE id = ?
+            """, (str(entry_order_id), str(sl_order_id) if sl_order_id else None, fill_price, leg_id))
+            cursor.execute("UPDATE strategies SET order_status = 'ALL_PLACED' WHERE id = ?", (strat_id,))
+            conn.commit()
+
+        market_engine.reload_active_strategies()
+        logger.info(f"✔ [PAPER] Naked {action_norm} simulated order executed: {symbol} @ ₹{fill_price:.2f} (SL: {req.sl_trigger_price})")
+
+        return {
+            "status": "success",
+            "strategy_id": strat_id,
+            "name": strat_name,
+            "order_id": str(entry_order_id),
+            "entry_order_id": str(entry_order_id),
+            "exit_order_id": str(sl_order_id) if sl_order_id else None,
+            "sl_order_id": str(sl_order_id) if sl_order_id else None,
+            "sl_status": "PLACED" if sl_order_id else ("DISABLED"),
+            "sl_error": None,
+            "fill_price": fill_price,
+            "quantity": quantity,
+            "is_paper": True,
+            "message": f"[PAPER] Naked {action_norm} order executed in simulation at ₹{fill_price:.2f}! Zero broker orders sent."
+        }
 
     # 3. Place Entry Order on Kotak Neo API (with strategy_id linked for order_logs)
     entry_payload = {
@@ -986,9 +1022,12 @@ def place_naked_order(req: NakedOrderRequest, background_tasks: BackgroundTasks,
 
 @app.post("/api/strategies")
 def create_strategy(req: StrategyCreateRequest, background_tasks: BackgroundTasks, user: dict = Depends(get_current_user)):
-    manager = KotakNeoManager.get_instance(user["id"])
-    if not manager.is_connected:
-        raise HTTPException(status_code=403, detail="Cannot place orders: Kotak Neo is not logged in.")
+    is_paper = bool(getattr(req, "is_paper", False))
+    manager = None
+    if not is_paper:
+        manager = KotakNeoManager.get_instance(user["id"])
+        if not manager.is_connected:
+            raise HTTPException(status_code=403, detail="Cannot place orders: Kotak Neo is not logged in.")
 
     from backend.instrument_master import InstrumentMaster
     master = InstrumentMaster.get_instance()
@@ -1082,13 +1121,14 @@ def create_strategy(req: StrategyCreateRequest, background_tasks: BackgroundTask
             INSERT INTO strategies 
             (user_id, name, strategy_type, index_symbol, index_sl_price, index_sl_condition, index_target_price, entry_index_price, net_premium,
              max_profit, max_loss, breakeven_low, breakeven_high, risk_reward, hedge_distance,
-             index_sl_mode, candle_interval, sl_target_type, strategy_sl_value)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             index_sl_mode, candle_interval, sl_target_type, strategy_sl_value, is_paper)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             user["id"], strat_name, req.strategy_type, index_label, req.index_sl_price, 
             req.index_sl_condition, req.index_target_price, current_spot, round(net_premium, 2),
             final_max_profit, final_max_loss, final_be_low, final_be_high, final_rr, final_hedge,
-            effective_sl_mode, effective_candle_interval, sl_target, strat_sl_val
+            effective_sl_mode, effective_candle_interval, sl_target, strat_sl_val,
+            1 if is_paper else 0
         ))
         strat_id = cursor.lastrowid
 
@@ -1103,11 +1143,12 @@ def create_strategy(req: StrategyCreateRequest, background_tasks: BackgroundTask
             leg_seg = item.get("exchange_segment") or default_exchange_seg
             cursor.execute("""
                 INSERT INTO strategy_legs 
-                (strategy_id, instrument_token, trading_symbol, strike, option_type, action, quantity, entry_price, exchange_segment)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (strategy_id, instrument_token, trading_symbol, strike, option_type, action, quantity, entry_price, exchange_segment, is_paper)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 strat_id, item["token"], item["symbol"],
-                item["strike"], item["option_type"], item["action"], item["quantity"], item["entry_price"], leg_seg
+                item["strike"], item["option_type"], item["action"], item["quantity"], item["entry_price"], leg_seg,
+                1 if is_paper else 0
             ))
             leg_id = cursor.lastrowid
 
@@ -1135,7 +1176,51 @@ def create_strategy(req: StrategyCreateRequest, background_tasks: BackgroundTask
             })
         conn.commit()
 
-    # 3. Execute live order on Kotak Neo API with BUY legs placed first
+    # 3. Handle Paper Trading vs Live Execution
+    if is_paper:
+        ts_now = int(time.time() * 1000)
+        exec_results = []
+        with get_db() as conn:
+            cursor = conn.cursor()
+            for idx, item in enumerate(resolved_legs_info):
+                leg_id = legs_to_execute[idx]["leg_id"]
+                sim_order_id = f"PAPER_{strat_id}_{idx+1}_{ts_now}"
+                fill_price = float(item["entry_price"] or 0.0)
+                cursor.execute("""
+                    UPDATE strategy_legs
+                    SET order_id = ?, entry_price = ?, status = 'OPEN', execution_status = 'SUCCESS',
+                        execution_message = 'Simulated Paper Order'
+                    WHERE id = ?
+                """, (sim_order_id, fill_price, leg_id))
+                exec_results.append({
+                    "leg_id": leg_id,
+                    "order_id": sim_order_id,
+                    "status": "success",
+                    "message": "Simulated Paper Order",
+                    "action": item["action"],
+                    "trading_symbol": item["symbol"],
+                    "quantity": item["quantity"],
+                    "price": fill_price
+                })
+            cursor.execute("UPDATE strategies SET order_status = 'ALL_PLACED' WHERE id = ?", (strat_id,))
+            conn.commit()
+
+        market_engine.reload_active_strategies()
+        logger.info(f"✔ [PAPER] Strategy #{strat_id} ({strat_name}) simulated deployment complete with {len(exec_results)} legs.")
+
+        return {
+            "status": "success",
+            "order_status": "ALL_PLACED",
+            "strategy_id": strat_id,
+            "name": strat_name,
+            "entry_index_price": current_spot,
+            "index_sl_price": req.index_sl_price,
+            "execution": exec_results,
+            "is_paper": True,
+            "message": f"[PAPER] Strategy '{strat_name}' deployed successfully in simulation! Zero broker orders sent."
+        }
+
+    # Execute live order on Kotak Neo API with BUY legs placed first
     try:
         exec_results = manager.execute_multi_leg_strategy(legs_to_execute, is_exit=False, strategy_id=strat_id)
     except Exception as e:
@@ -1178,6 +1263,13 @@ def create_strategy(req: StrategyCreateRequest, background_tasks: BackgroundTask
 @app.post("/api/strategies/{strategy_id}/sync")
 def sync_strategy(strategy_id: int, user: dict = Depends(get_current_user)):
     """Fetches real-time executed fill prices from Kotak Neo API and recalculates payoff profile"""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT is_paper FROM strategies WHERE id = ? AND user_id = ?", (strategy_id, user["id"]))
+        strat = cursor.fetchone()
+        if strat and strat["is_paper"]:
+            return {"status": "success", "message": "Paper strategy synchronized with live market data."}
+
     manager = KotakNeoManager.get_instance(user["id"])
     if not manager.is_connected:
         raise HTTPException(status_code=403, detail="Kotak Neo login required")
@@ -1185,6 +1277,8 @@ def sync_strategy(strategy_id: int, user: dict = Depends(get_current_user)):
     res = manager.sync_strategy_fill_prices(strategy_id)
     if res.get("status") == "error":
         raise HTTPException(status_code=400, detail=res.get("message", "Sync failed"))
+    return res
+
 @app.put("/api/strategies/{strategy_id}/sl")
 def update_strategy_sl(strategy_id: int, req: StrategyUpdateSLRequest, user: dict = Depends(get_current_user)):
     """Dynamically updates the Stop Loss target type, price, condition, SL trigger mode, and candle timeframe for an active strategy"""
@@ -1257,11 +1351,7 @@ def update_strategy_sl(strategy_id: int, req: StrategyUpdateSLRequest, user: dic
 
 @app.post("/api/strategies/{strategy_id}/close")
 def emergency_close_strategy(strategy_id: int, user: dict = Depends(get_current_user)):
-    """Manually square off an active strategy immediately on Kotak Neo"""
-    manager = KotakNeoManager.get_instance(user["id"])
-    if not manager.is_connected:
-        raise HTTPException(status_code=403, detail="Kotak Neo login required")
-
+    """Manually square off an active strategy immediately on Kotak Neo (or in Paper simulation)"""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM strategies WHERE id = ? AND user_id = ?", (strategy_id, user["id"]))
@@ -1273,6 +1363,68 @@ def emergency_close_strategy(strategy_id: int, user: dict = Depends(get_current_
 
         cursor.execute("SELECT * FROM strategy_legs WHERE strategy_id = ?", (strategy_id,))
         legs = [dict(leg) for leg in cursor.fetchall()]
+
+    is_paper = bool(strat["is_paper"]) if "is_paper" in strat.keys() else False
+
+    if is_paper:
+        # Paper simulation square-off: calculate simulated exit prices and realized PnL
+        now_iso = datetime.now().isoformat()
+        total_realized_pnl = 0.0
+        ts_now = int(time.time() * 1000)
+        results = []
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            for idx, leg in enumerate(legs):
+                sym = leg.get("trading_symbol") or ""
+                token_val = str(leg.get("instrument_token") or "").strip()
+                cur_p = market_engine.get_option_price(sym, leg.get("strike", 0), leg.get("option_type", ""), token_val)
+                en_p = float(leg.get("entry_price") or 0.0)
+                if cur_p <= 0:
+                    cur_p = en_p
+                qty = abs(int(leg.get("quantity") or 0))
+                is_buy = str(leg.get("action") or "").upper().startswith("B")
+                leg_pnl = (cur_p - en_p) * qty if is_buy else (en_p - cur_p) * qty
+                total_realized_pnl += leg_pnl
+
+                exit_oid = f"PAPER_EXIT_{strategy_id}_{idx+1}_{ts_now}"
+                cursor.execute("""
+                    UPDATE strategy_legs
+                    SET exit_price = ?, status = 'CLOSED', exit_order_id = ?, exit_executed_at = ?
+                    WHERE id = ?
+                """, (cur_p, exit_oid, now_iso, leg["id"]))
+                results.append({
+                    "leg_id": leg["id"],
+                    "trading_symbol": sym,
+                    "action": "SELL" if is_buy else "BUY",
+                    "quantity": qty,
+                    "exit_price": cur_p,
+                    "status": "success",
+                    "order_id": exit_oid
+                })
+
+            cursor.execute("""
+                UPDATE strategies
+                SET status = 'CLOSED', closed_at = ?, close_reason = 'Manual Square-Off',
+                    realized_pnl = ?, order_status = 'EXIT_PLACED'
+                WHERE id = ?
+            """, (now_iso, round(total_realized_pnl, 2), strategy_id))
+            conn.commit()
+
+        market_engine.reload_active_strategies()
+        logger.info(f"✔ [PAPER] Strategy #{strategy_id} squared off in simulation. Realized PnL: ₹{total_realized_pnl:.2f}")
+
+        return {
+            "status": "success",
+            "message": f"[PAPER] Strategy #{strategy_id} squared off in simulation! Total Realized P&L: ₹{total_realized_pnl:.2f}",
+            "is_paper": True,
+            "results": results
+        }
+
+    # For Live Trades: Require Kotak Neo Connection
+    manager = KotakNeoManager.get_instance(user["id"])
+    if not manager.is_connected:
+        raise HTTPException(status_code=403, detail="Kotak Neo login required")
 
     # If any leg has an existing pending broker SL order, cancel it first to prevent double execution
     for leg in legs:

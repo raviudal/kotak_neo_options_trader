@@ -27,7 +27,8 @@ export default function NakedTrader({
   wsClient = null,
   kotakStatus = null,
   onOpenKotakModal = null,
-  onOrderPlaced = null
+  onOrderPlaced = null,
+  isPaperMode = false
 }) {
   // 1. Persistent User Settings
   const [settings, setSettings] = useState(() => {
@@ -271,7 +272,7 @@ export default function NakedTrader({
     setError('');
     setSuccessResult(null);
 
-    if (!kotakStatus?.is_connected) {
+    if (!isPaperMode && !kotakStatus?.is_connected) {
       if (onOpenKotakModal) onOpenKotakModal();
       return;
     }
@@ -322,7 +323,8 @@ export default function NakedTrader({
         enable_sl: enableSL,
         sl_order_type: settings.slOrderType || 'SL',
         sl_trigger_price: enableSL ? parseFloat(slTriggerPrice) : 0,
-        sl_limit_price: (enableSL && (settings.slOrderType === 'SL')) ? parseFloat(slLimitPrice) : 0
+        sl_limit_price: (enableSL && (settings.slOrderType === 'SL')) ? parseFloat(slLimitPrice) : 0,
+        is_paper: isPaperMode
       };
 
       const result = await api.placeNakedOrder(payload);
@@ -331,7 +333,7 @@ export default function NakedTrader({
         setSuccessResult(result);
         if (onOrderPlaced) onOrderPlaced(result);
       } else {
-        setError(result.message || 'Order failed on Kotak Neo.');
+        setError(result.message || (isPaperMode ? 'Paper order simulation failed.' : 'Order failed on Kotak Neo.'));
       }
     } catch (err) {
       console.error('Order execution error:', err);
@@ -931,15 +933,22 @@ export default function NakedTrader({
       )}
 
       {successResult && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-1 shadow-2xs">
-          <div className="flex items-center gap-2 font-bold text-emerald-700 text-sm">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Order Placed Successfully! (Intraday MIS)</span>
+        <div className={`p-3.5 rounded-xl text-xs space-y-1 shadow-2xs ${
+          isPaperMode 
+            ? 'bg-purple-50 border border-purple-200 text-purple-900' 
+            : 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+        }`}>
+          <div className={`flex items-center gap-2 font-bold text-sm ${isPaperMode ? 'text-purple-700' : 'text-emerald-700'}`}>
+            <CheckCircle2 className={`w-4 h-4 ${isPaperMode ? 'text-purple-600' : 'text-emerald-600'}`} />
+            <span>{isPaperMode ? 'Paper Order Simulated Successfully! (No Broker Order)' : 'Order Placed Successfully! (Intraday MIS)'}</span>
           </div>
           <div className="font-mono text-xs text-slate-700">
-            Entry Order ID: <strong className="text-emerald-700">#{successResult.order_id || successResult.entry_order_id}</strong>
+            {isPaperMode ? 'Simulated Order ID: ' : 'Entry Order ID: '}
+            <strong className={isPaperMode ? 'text-purple-700' : 'text-emerald-700'}>
+              #{successResult.order_id || successResult.entry_order_id}
+            </strong>
             {(successResult.exit_order_id || successResult.sl_order_id) && (
-              <> • Broker SL Order ID: <strong className="text-rose-700">#{successResult.exit_order_id || successResult.sl_order_id}</strong></>
+              <> • {isPaperMode ? 'Simulated' : 'Broker'} SL ID: <strong className="text-rose-700">#{successResult.exit_order_id || successResult.sl_order_id}</strong></>
             )}
           </div>
         </div>
@@ -952,21 +961,23 @@ export default function NakedTrader({
           onClick={handleExecute}
           disabled={!canExecute}
           className={`w-full py-4 rounded-2xl font-black text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-md transition-all transform active:scale-[0.99] cursor-pointer ${
-            action === 'BUY'
-              ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-emerald-600/20'
-              : 'bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white shadow-rose-600/20'
+            isPaperMode
+              ? 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white shadow-purple-600/20'
+              : action === 'BUY'
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-emerald-600/20'
+                : 'bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white shadow-rose-600/20'
           } ${!canExecute ? 'opacity-40 cursor-not-allowed shadow-none' : ''}`}
         >
           {loading ? (
             <>
               <RefreshCw className="w-5 h-5 animate-spin" />
-              <span>Routing Order to Kotak Neo...</span>
+              <span>{isPaperMode ? 'Simulating Paper Order...' : 'Routing Order to Kotak Neo...'}</span>
             </>
           ) : (
             <>
               <Zap className="w-5 h-5" />
               <span>
-                {action} {underlying} {computedStrike} {optionType} • {lots * lotSize} Qty (MIS)
+                {isPaperMode ? '⚡ SIMULATE ' : ''}{action} {underlying} {computedStrike} {optionType} • {lots * lotSize} Qty ({isPaperMode ? 'PAPER' : 'MIS'})
               </span>
               <span className="text-xs font-mono font-normal opacity-90 ml-1">
                 @ {orderType === 'MKT' ? `MKT (₹${currentLtp > 0 ? currentLtp.toFixed(2) : '--.--'})` : `₹${limitPrice || '0.00'}`}

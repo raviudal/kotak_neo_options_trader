@@ -115,7 +115,7 @@ class MarketEngine:
                        s.total_lots, s.net_premium,
                        s.max_profit, s.max_loss, s.breakeven_low, s.breakeven_high, s.risk_reward, s.hedge_distance,
                        s.index_sl_mode, s.candle_interval, s.created_at,
-                       s.sl_target_type, s.strategy_sl_value
+                       s.sl_target_type, s.strategy_sl_value, s.is_paper
                 FROM strategies s
                 WHERE s.status = 'ACTIVE'
             """)
@@ -496,6 +496,7 @@ class MarketEngine:
                 "index_sl_mode": "CANDLE" if sl_target == "STRATEGY_LTP" else s_data.get("index_sl_mode", "LIVE"),
                 "candle_interval": s_data.get("candle_interval", 0),
                 "candle_time_remaining_sec": candle_remaining,
+                "is_paper": bool(s_data.get("is_paper", 0)),
                 "legs": legs_detail
             })
 
@@ -661,15 +662,22 @@ class MarketEngine:
                     "exchange_segment": seg
                 })
 
-            # Fire real exit orders on Kotak Neo API
-            try:
-                exec_results = manager.execute_multi_leg_strategy(exit_legs, is_exit=True, strategy_id=strat_id)
-            except Exception as e:
-                logger.error(f"Failed to execute stop loss exit on Kotak Neo: {e}")
-                exec_results = [{"status": "error", "message": str(e)}]
+            is_paper = bool(strat.get("is_paper"))
+            if is_paper:
+                logger.info(f"[PAPER SL] Simulating exit for Paper Strategy #{strat_id}: {strat['name']}")
+                exec_results = [{"status": "success", "message": "Paper exit executed in simulation"}]
+                any_success = True
+                all_success = True
+            else:
+                # Fire real exit orders on Kotak Neo API
+                try:
+                    exec_results = manager.execute_multi_leg_strategy(exit_legs, is_exit=True, strategy_id=strat_id)
+                except Exception as e:
+                    logger.error(f"Failed to execute stop loss exit on Kotak Neo: {e}")
+                    exec_results = [{"status": "error", "message": str(e)}]
 
-            any_success = any(r.get("status") == "success" for r in exec_results) if exec_results else False
-            all_success = all(r.get("status") == "success" for r in exec_results) if exec_results else False
+                any_success = any(r.get("status") == "success" for r in exec_results) if exec_results else False
+                all_success = all(r.get("status") == "success" for r in exec_results) if exec_results else False
 
             # Update database with exit prices and realized PnL
             now_iso = datetime.now().isoformat()
@@ -709,10 +717,11 @@ class MarketEngine:
                     """, (strat_id,))
                 conn.commit()
 
-            try:
-                manager.sync_strategy_fill_prices(strat_id)
-            except Exception as e:
-                logger.warning(f"Could not immediately sync SL exit fill prices: {e}")
+            if not is_paper:
+                try:
+                    manager.sync_strategy_fill_prices(strat_id)
+                except Exception as e:
+                    logger.warning(f"Could not immediately sync SL exit fill prices: {e}")
 
             with get_db() as conn:
                 cursor = conn.cursor()
@@ -728,6 +737,7 @@ class MarketEngine:
                 conn.commit()
 
             # Broadcast stop loss trigger notification to UI
+            prefix = "[PAPER SL HIT]" if is_paper else "Stop Loss hit"
             alert_payload = {
                 "type": "STOP_LOSS_ALERT",
                 "strategy_id": strat_id,
@@ -735,7 +745,8 @@ class MarketEngine:
                 "sl_target_type": sl_target,
                 "eval_price": eval_p,
                 "sl_threshold": sl_threshold,
-                "message": f"Stop Loss hit for {strat['name']} ({sl_target} {'candle close' if candle_close else 'live tick'} @ {eval_p}). All legs squared off.",
+                "is_paper": is_paper,
+                "message": f"{prefix} for {strat['name']} ({sl_target} {'candle close' if candle_close else 'live tick'} @ {eval_p}). {'All legs squared off in simulation.' if is_paper else 'All legs squared off.'}",
                 "timestamp": now_iso
             }
             asyncio.create_task(self.broadcast(alert_payload))

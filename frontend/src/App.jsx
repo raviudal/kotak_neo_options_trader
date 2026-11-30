@@ -52,6 +52,22 @@ export default function App() {
   // Terminal Mode: 'HEDGED' (Strategy Builder) | 'NAKED' (Single Option with instant SL)
   const [tradingTab, setTradingTab] = useState('HEDGED');
 
+  // Top Mode Switcher: 'LIVE' (Real Kotak Broker Orders) | 'PAPER' (Simulated with live WebSockets)
+  const [tradingMode, setTradingMode] = useState(() => {
+    try {
+      return localStorage.getItem('trading_mode') || 'LIVE';
+    } catch {
+      return 'LIVE';
+    }
+  });
+
+  const handleSetTradingMode = (mode) => {
+    setTradingMode(mode);
+    try {
+      localStorage.setItem('trading_mode', mode);
+    } catch {}
+  };
+
   // Real-time Stop Loss Alert Banner
   const [activeAlert, setActiveAlert] = useState(null);
 
@@ -74,6 +90,7 @@ export default function App() {
     if (!user) return;
 
     fetchKotakStatus();
+    fetchStrategies();
 
     // Setup Market WebSocket
     const ws = new MarketWebSocket(
@@ -124,8 +141,8 @@ export default function App() {
     try {
       const res = await api.getKotakStatus();
       setKotakStatus(res);
-      // If not connected, immediately show gatekeeper Kotak login modal
-      if (!res.is_connected) {
+      // If not connected and in LIVE mode, show gatekeeper Kotak login modal
+      if (!res.is_connected && tradingMode === 'LIVE') {
         setKotakModalOpen(true);
       }
     } catch (e) {
@@ -155,7 +172,8 @@ export default function App() {
     return <LoginModal onLoginSuccess={(u) => setUser(u)} />;
   }
 
-  const isKotakLocked = !kotakStatus?.is_connected;
+  const isPaperMode = tradingMode === 'PAPER';
+  const isKotakLocked = !isPaperMode && !kotakStatus?.is_connected;
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-800 flex flex-col font-sans relative selection:bg-blue-100">
@@ -167,6 +185,8 @@ export default function App() {
         kotakStatus={kotakStatus}
         niftyData={niftyData}
         serverHealth={serverHealth}
+        tradingMode={tradingMode}
+        onToggleTradingMode={() => handleSetTradingMode(tradingMode === 'LIVE' ? 'PAPER' : 'LIVE')}
         onOpenKotakModal={() => setKotakModalOpen(true)}
         onOpen2FAModal={() => setTwoFAModalOpen(true)}
         onOpenOrderBook={() => setOrderBookOpen(true)}
@@ -196,6 +216,76 @@ export default function App() {
       {/* Main Container */}
       <main className="max-w-7xl mx-auto w-full px-4 py-4 sm:py-6 pb-8 flex-1 space-y-5 relative">
         
+        {/* TOP MODE SWITCHER: Live Trading vs Paper Trading */}
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-2 sm:p-2.5 rounded-2xl border border-slate-200/90 shadow-xs">
+          <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => handleSetTradingMode('LIVE')}
+              className={`flex-1 sm:flex-none py-2 px-5 rounded-lg text-xs font-black tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                tradingMode === 'LIVE'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${kotakStatus?.is_connected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
+              <span>🚀 Live Trading</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSetTradingMode('PAPER')}
+              className={`flex-1 sm:flex-none py-2 px-5 rounded-lg text-xs font-black tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                tradingMode === 'PAPER'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-400" />
+              <span>📝 Paper Trading</span>
+            </button>
+          </div>
+
+          <div className="text-xs text-slate-500 font-medium px-2 text-center sm:text-right w-full sm:w-auto">
+            {tradingMode === 'PAPER' ? (
+              <span className="text-purple-700 font-semibold flex items-center justify-center sm:justify-end gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-600 animate-ping"></span>
+                <span>Paper Mode: Real-time WebSocket prices • Zero broker orders</span>
+              </span>
+            ) : (
+              <span className="text-slate-600">
+                Live Broker Execution: {kotakStatus?.is_connected ? <strong className="text-emerald-700">Kotak Neo Connected</strong> : <span className="text-rose-600 font-semibold">Kotak Neo Offline</span>}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Paper Mode Prominent Banner */}
+        {tradingMode === 'PAPER' && (
+          <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white p-3 sm:px-4 sm:py-3 rounded-2xl shadow-sm border border-purple-500/30 flex flex-wrap items-center justify-between gap-3 animate-in fade-in duration-200">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-purple-500/20 text-purple-200 border border-purple-400/30 shrink-0">
+                <Zap className="w-4 h-4 text-amber-300" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-black text-xs uppercase tracking-wider text-purple-200">Paper Trading Simulation Active</span>
+                  <span className="text-[10px] font-bold bg-amber-400/20 text-amber-300 px-2 py-0.5 rounded border border-amber-400/30">100% Risk Free</span>
+                </div>
+                <p className="text-xs text-purple-100/80 mt-0.5">
+                  Both Hedged Strategy Builder & Naked Options trade in full simulation with live WebSocket option quotes. No order is sent to Kotak Neo.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => handleSetTradingMode('LIVE')}
+              className="py-1.5 px-3.5 bg-white hover:bg-purple-50 text-purple-950 font-bold text-xs rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              Switch to Live Mode
+            </button>
+          </div>
+        )}
+
         {/* Top Nifty 50 Overview */}
         <NiftyBanner 
           niftyData={niftyData} 
@@ -281,6 +371,7 @@ export default function App() {
                 ltpCache={ltpCache}
                 wsClient={wsRef.current}
                 kotakStatus={kotakStatus}
+                isPaperMode={isPaperMode}
                 onOpenKotakModal={() => setKotakModalOpen(true)}
                 onStrategyCreated={() => {
                   fetchStrategies();
@@ -297,6 +388,7 @@ export default function App() {
                 ltpCache={ltpCache}
                 wsClient={wsRef.current}
                 kotakStatus={kotakStatus}
+                isPaperMode={isPaperMode}
                 onOpenKotakModal={() => setKotakModalOpen(true)}
                 onOrderPlaced={() => {
                   fetchStrategies();
@@ -312,6 +404,7 @@ export default function App() {
               liveStrategies={liveStrategies}
               historicalStrategies={historicalStrategies}
               ltpCache={ltpCache}
+              isPaperMode={isPaperMode}
               onRefresh={fetchStrategies}
             />
           </div>
