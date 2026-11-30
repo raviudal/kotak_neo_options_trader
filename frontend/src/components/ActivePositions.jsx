@@ -782,7 +782,7 @@ export default function ActivePositions({ liveStrategies, historicalStrategies, 
                           {currentStratLtp >= 0 ? '+' : ''}₹{currentStratLtp.toFixed(2)}
                         </strong></span>
                       ) : (
-                        <span>Nifty: <strong className="text-slate-900">{strat.current_index_price?.toFixed(2)}</strong></span>
+                        <span>Nifty: <strong className="text-slate-900">{typeof strat.current_index_price === "number" ? strat.current_index_price.toFixed(2) : (strat.current_index_price ? Number(strat.current_index_price).toFixed(2) : "--.--")}</strong></span>
                       )}
 
                       <span className={`px-2 py-0.5 rounded font-semibold border ${

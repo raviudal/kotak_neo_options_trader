@@ -13,52 +13,64 @@
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            fontFamily: {
-              sans: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', 'sans-serif'],
-              mono: ['JetBrains Mono', 'monospace'],
-            },
-            colors: {
-              gum: {
-                bg: '#f4f4f0',
-                card: '#ffffff',
-                border: '#000000',
-                pink: '#ff90e8',
-                yellow: '#ffc900',
-                cyan: '#90e8ff',
-                green: '#23a094',
-                purple: '#b8a9ff',
-                dark: '#000000',
-                muted: '#525252'
+      if (typeof tailwind !== 'undefined') {
+        tailwind.config = {
+          theme: {
+            extend: {
+              fontFamily: {
+                sans: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', 'sans-serif'],
+                mono: ['JetBrains Mono', 'monospace'],
               },
-              trading: {
-                bg: '#f4f4f0',
-                card: '#ffffff',
-                hover: '#fbfbf9',
-                border: '#000000',
-                green: '#059669',
-                red: '#e11d48',
-                cyan: '#0284c7',
-                amber: '#d97706',
-                muted: '#525252',
+              colors: {
+                gum: {
+                  bg: '#f4f4f0',
+                  card: '#ffffff',
+                  border: '#000000',
+                  pink: '#ff90e8',
+                  yellow: '#ffc900',
+                  cyan: '#90e8ff',
+                  green: '#23a094',
+                  purple: '#b8a9ff',
+                  dark: '#000000',
+                  muted: '#525252'
+                },
+                trading: {
+                  bg: '#f4f4f0',
+                  card: '#ffffff',
+                  hover: '#fbfbf9',
+                  border: '#000000',
+                  green: '#059669',
+                  red: '#e11d48',
+                  cyan: '#0284c7',
+                  amber: '#d97706',
+                  muted: '#525252',
+                }
+              },
+              boxShadow: {
+                'gum': '3px 3px 0px 0px #000000',
+                'gum-lg': '5px 5px 0px 0px #000000',
+                'gum-sm': '2px 2px 0px 0px #000000',
               }
-            },
-            boxShadow: {
-              'gum': '3px 3px 0px 0px #000000',
-              'gum-lg': '5px 5px 0px 0px #000000',
-              'gum-sm': '2px 2px 0px 0px #000000',
             }
           }
-        }
+        };
       }
     </script>
     <style>
-      body {
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100vh;
         background-color: #f4f4f0;
         color: #000000;
         font-family: '"Plus Jakarta Sans"', 'Inter', sans-serif;
+      }
+      #root {
+        width: 100%;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
       }
       /* Custom scrollbars */
       ::-webkit-scrollbar {
@@ -76,8 +88,36 @@
         background: #333333;
       }
     </style>
+    <!-- Blank Screen Prevention: Global Error Trap -->
+    <script>
+      window.addEventListener('error', function(e) {
+        console.error('Fatal load error:', e);
+        setTimeout(function() {
+          var root = document.getElementById('root');
+          if (root && (!root.firstElementChild || root.offsetHeight === 0)) {
+            root.innerHTML = '<div style="max-width:480px;margin:60px auto;padding:24px;background:#fff;border:2px solid #000;border-radius:16px;box-shadow:5px 5px 0 #000;font-family:sans-serif;color:#000;">' +
+              '<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">' +
+                '<span style="font-size:24px;">⚠️</span>' +
+                '<h2 style="margin:0;font-size:18px;font-weight:900;">Terminal Loading Issue</h2>' +
+              '</div>' +
+              '<p style="font-size:13px;color:#555;margin-bottom:16px;line-height:1.5;">' + (e.message || 'The terminal encountered an unexpected script or network error while initializing.') + '</p>' +
+              '<div style="display:flex;gap:10px;">' +
+                '<button onclick="window.location.reload(true)" style="flex:1;padding:10px;font-weight:bold;background:#fff;border:2px solid #000;border-radius:8px;cursor:pointer;box-shadow:2px 2px 0 #000;">Reload</button>' +
+                '<button onclick="try{localStorage.clear();}catch(x){}window.location.reload(true)" style="flex:1;padding:10px;font-weight:bold;background:#ff90e8;border:2px solid #000;border-radius:8px;cursor:pointer;box-shadow:2px 2px 0 #000;">Clear Cache & Reload</button>' +
+              '</div>' +
+            '</div>';
+          }
+        }, 1200);
+      });
+    </script>
   </head>
   <body class="bg-[#f4f4f0] text-black min-h-screen antialiased selection:bg-[#ff90e8] selection:text-black">
+    <noscript>
+      <div style="padding: 20px; text-align: center; font-family: sans-serif;">
+        <h2>JavaScript is required</h2>
+        <p>Please enable JavaScript in your browser to run the NEOTRADER Options Terminal.</p>
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

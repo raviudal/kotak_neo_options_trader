@@ -16,8 +16,18 @@ import { AlertTriangle, Table, Layers, Activity, Lock, BookOpen, Shield, Zap } f
 
 export default function App() {
   const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem("user");
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem("user");
+      if (!saved || saved === "undefined" || saved === "null") return null;
+      return JSON.parse(saved);
+    } catch (e) {
+      console.warn("Corrupted user in localStorage:", e);
+      try {
+        localStorage.removeItem("user");
+        localStorage.removeItem("token");
+      } catch {}
+      return null;
+    }
   });
 
   const [wsConnected, setWsConnected] = useState(false);
@@ -95,8 +105,9 @@ export default function App() {
 
   // Dynamic Tab Title with live Nifty Spot
   useEffect(() => {
-    if (niftyData?.spot) {
-      document.title = `${niftyData.spot.toFixed(1)} | NEOTRADER PRO`;
+    const spot = Number(niftyData?.spot);
+    if (!isNaN(spot) && spot > 0) {
+      document.title = `${spot.toFixed(1)} | NEOTRADER PRO`;
     } else {
       document.title = "NEOTRADER PRO | Kotak Neo Options Terminal";
     }
