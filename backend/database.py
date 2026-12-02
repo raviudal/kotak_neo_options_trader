@@ -260,6 +260,42 @@ def init_db():
         ON straddle_algo_logs (underlying, id DESC);
         """)
 
+        # 11. SEBI Algo Order Audit Log (Mandatory Audit Trail per SEBI/HO/MIRSD/MIRSD-PoD/P/CIR/2025/0000013)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS algo_order_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            timestamp_epoch REAL NOT NULL,
+            algo_id TEXT NOT NULL,
+            execution_mode TEXT NOT NULL,
+            trigger_type TEXT NOT NULL,
+            underlying TEXT NOT NULL,
+            trade_id INTEGER,
+            trading_symbol TEXT NOT NULL,
+            exchange_segment TEXT NOT NULL,
+            token TEXT NOT NULL,
+            transaction_type TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            lots INTEGER NOT NULL,
+            product TEXT NOT NULL,
+            order_type TEXT NOT NULL,
+            client_order_tag TEXT,
+            broker_order_id TEXT,
+            order_status TEXT NOT NULL,
+            fill_price REAL DEFAULT 0,
+            signal_reason TEXT NOT NULL,
+            strategy_params_json TEXT NOT NULL,
+            client_static_ip TEXT,
+            user_id INTEGER DEFAULT 1,
+            broker_response_json TEXT,
+            latency_ms INTEGER DEFAULT 0
+        );
+        """)
+        cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_algo_audit_lookup
+        ON algo_order_audit_log (id DESC);
+        """)
+
         # Strategy and leg columns migrations
         for alter_sql in [
             "ALTER TABLE strategy_legs ADD COLUMN execution_status TEXT DEFAULT 'PENDING';",
@@ -281,7 +317,15 @@ def init_db():
             "ALTER TABLE strategies ADD COLUMN strategy_sl_value REAL;",
             "ALTER TABLE strategies ADD COLUMN is_paper INTEGER DEFAULT 0;",
             "ALTER TABLE strategy_legs ADD COLUMN is_paper INTEGER DEFAULT 0;",
-            "ALTER TABLE kotak_config ADD COLUMN client_name TEXT;"
+            "ALTER TABLE kotak_config ADD COLUMN client_name TEXT;",
+            "ALTER TABLE straddle_algo_config ADD COLUMN trade_mode TEXT DEFAULT 'PAPER';",
+            "ALTER TABLE straddle_algo_config ADD COLUMN algo_id TEXT DEFAULT 'SEBI_STRADDLE_VWAP_V1';",
+            "ALTER TABLE straddle_algo_trades ADD COLUMN trade_mode TEXT DEFAULT 'PAPER';",
+            "ALTER TABLE straddle_algo_trades ADD COLUMN algo_id TEXT DEFAULT 'SEBI_STRADDLE_VWAP_V1';",
+            "ALTER TABLE straddle_algo_trades ADD COLUMN ce_entry_order_id TEXT;",
+            "ALTER TABLE straddle_algo_trades ADD COLUMN pe_entry_order_id TEXT;",
+            "ALTER TABLE straddle_algo_trades ADD COLUMN ce_exit_order_id TEXT;",
+            "ALTER TABLE straddle_algo_trades ADD COLUMN pe_exit_order_id TEXT;"
         ]:
             try:
                 cursor.execute(alter_sql)

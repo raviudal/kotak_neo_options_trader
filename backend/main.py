@@ -729,11 +729,13 @@ class StraddleAlgoActionRequest(BaseModel):
     lots: Optional[int] = 1
     expiry_code: Optional[str] = None
     exec_mode: Optional[str] = None
+    trade_mode: Optional[str] = None
+    algo_id: Optional[str] = None
     action: Optional[str] = None
 
 @app.get("/api/algo/straddle/state")
 def get_straddle_algo_state(underlying: str = Query("NIFTY"), user: dict = Depends(get_current_user)):
-    """Returns independent state, paper trades, P&L summary, and 1m candle decision logs for NIFTY & SENSEX"""
+    """Returns independent state, trades, P&L summary, 1m candle logs, and SEBI audit logs"""
     from backend.straddle_algo import straddle_algo_service
     return straddle_algo_service.get_algo_state(underlying=underlying)
 
@@ -752,20 +754,35 @@ def set_straddle_algo_mode(req: StraddleAlgoActionRequest, user: dict = Depends(
     from backend.straddle_algo import straddle_algo_service
     return straddle_algo_service.set_algo_mode(req.underlying, req.exec_mode or "AUTO", req.lots)
 
-@app.post("/api/algo/straddle/manual-order")
-def place_straddle_manual_order(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
-    """Places a 100% Paper Trade (SELL / BUY / EXIT) when in Manual mode"""
+@app.post("/api/algo/straddle/trade-mode")
+def set_straddle_algo_trade_mode(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    """Switches PAPER vs REAL BROKER execution safely"""
     from backend.straddle_algo import straddle_algo_service
     try:
-        return straddle_algo_service.place_manual_trade(req.underlying, req.action or "SELL", req.lots or 1, req.expiry_code)
+        return straddle_algo_service.set_algo_trade_mode(
+            req.underlying, req.trade_mode or "PAPER", req.algo_id, user_id=user["id"]
+        )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Manual paper order failed: {e}")
+        raise HTTPException(status_code=400, detail=f"Trade mode switch failed: {e}")
+
+@app.post("/api/algo/straddle/manual-order")
+def place_straddle_manual_order(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    """Places a Paper or Real Broker manual trade (SELL / BUY / EXIT) with SEBI audit trail"""
+    from backend.straddle_algo import straddle_algo_service
+    try:
+        return straddle_algo_service.place_manual_trade(
+            req.underlying, req.action or "SELL", req.lots or 1, req.expiry_code, user_id=user["id"]
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Manual straddle order failed: {e}")
 
 @app.post("/api/algo/straddle/trades/{trade_id}/close")
 def close_straddle_algo_trade(trade_id: int, user: dict = Depends(get_current_user)):
-    """Squares off an open Straddle Algo paper trade"""
+    """Squares off an open Straddle Algo trade (Paper or Real Broker)"""
     from backend.straddle_algo import straddle_algo_service
     try:
         return straddle_algo_service.square_off_trade(trade_id)
@@ -773,6 +790,50 @@ def close_straddle_algo_trade(trade_id: int, user: dict = Depends(get_current_us
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Square-off failed: {e}")
+
+@app.get("/api/algo/straddle/audit")
+def get_straddle_sebi_audit(
+    underlying: Optional[str] = Query(None),
+    execution_mode: Optional[str] = Query(None),
+    limit: int = Query(300),
+    user: dict = Depends(get_current_user)
+):
+    """Returns SEBI-compliant Algo Order Audit Trail records"""
+    from backend.straddle_algo import straddle_algo_service
+    return {
+        "status": "success",
+        "audit_logs": straddle_algo_service.get_sebi_audit_logs(underlying, execution_mode, limit)
+    }
+
+@app.get("/api/algo/straddle/audit/export")
+def export_straddle_sebi_audit_csv(
+    underlying: Optional[str] = Query(None),
+    execution_mode: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user)
+):
+    """Exports SEBI Algo Order Audit Trail as downloadable CSV for 5-year regulatory archiving"""
+    import csv, io
+    from fastapi.responses import StreamingResponse
+    from backend.straddle_algo import straddle_algo_service
+
+    rows = straddle_algo_service.get_sebi_audit_logs(underlying, execution_mode, limit=1000)
+    output = io.StringIO()
+    cols = [
+        "id", "created_at", "algo_id", "execution_mode", "trigger_type", "underlying",
+        "trade_id", "trading_symbol", "exchange_segment", "token", "transaction_type",
+        "quantity", "lots", "product", "order_type", "client_order_tag", "broker_order_id",
+        "order_status", "fill_price", "client_static_ip", "latency_ms", "signal_reason", "strategy_params_json"
+    ]
+    writer = csv.DictWriter(output, fieldnames=cols, extrasaction="ignore")
+    writer.writeheader()
+    for r in rows:
+        writer.writerow(r)
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=sebi_algo_audit_{datetime.now().strftime('%Y-%m-%d')}.csv"}
+    )
 
 @app.get("/api/market/option-quote")
 def get_single_option_quote(

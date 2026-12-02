@@ -11,7 +11,8 @@ import {
 import {
   ArrowLeft, RefreshCw, Calendar, Activity, Clock, Crosshair, Info,
   BarChart2, Eye, EyeOff, Play, Square, Zap, Hand, TrendingUp,
-  TrendingDown, CheckCircle2, AlertTriangle, FileText, ListOrdered, LogOut
+  TrendingDown, CheckCircle2, AlertTriangle, FileText, ListOrdered, LogOut,
+  Shield, BookOpen, Download, X
 } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -46,6 +47,7 @@ const DECISION_BADGES = {
   ALGO_STARTED: 'bg-purple-100 text-purple-800 border-purple-300',
   INTRA_SQOFF: 'bg-amber-100 text-amber-900 border-amber-300',
   EOD_CUTOFF: 'bg-slate-200 text-slate-700 border-slate-300',
+  REAL_BLOCKED: 'bg-rose-200 text-rose-900 border-rose-400',
   MANUAL_WATCH: 'bg-slate-100 text-slate-600 border-slate-200',
   MANUAL_HOLD: 'bg-indigo-100 text-indigo-700 border-indigo-200'
 };
@@ -73,9 +75,12 @@ export default function StraddleAlgoPage({
   const [lastUpdated, setLastUpdated] = useState(null);
 
   // Right-side panel state
-  const [rightTab, setRightTab] = useState('LOGS'); // 'LOGS' | 'TRADES'
+  const [rightTab, setRightTab] = useState('LOGS'); // 'LOGS' | 'TRADES' | 'AUDIT'
   const [tradesScope, setTradesScope] = useState('ALL'); // 'ALL' (Combined Day) | 'SELECTED'
+  const [auditFilterMode, setAuditFilterMode] = useState('ALL'); // 'ALL' | 'REAL' | 'PAPER'
   const [lotsInput, setLotsInput] = useState(1);
+  const [showRulesModal, setShowRulesModal] = useState(false);
+  const [confirmRealModal, setConfirmRealModal] = useState(false);
 
   // Layer visibility toggles
   const [showPrevVwap, setShowPrevVwap] = useState(true);
@@ -581,6 +586,8 @@ export default function StraddleAlgoPage({
     underlying,
     is_running: 0,
     exec_mode: 'AUTO',
+    trade_mode: 'PAPER',
+    algo_id: `SEBI_STRADDLE_${underlying}_V1`,
     lots: lotsInput,
     position_status: 'FLAT',
     below_vwap_streak: 0,
@@ -588,6 +595,8 @@ export default function StraddleAlgoPage({
   };
   const isAlgoRunning = Boolean(currentCfg.is_running);
   const execMode = currentCfg.exec_mode || 'AUTO';
+  const tradeMode = (currentCfg.trade_mode || 'PAPER').toUpperCase();
+  const isRealMode = tradeMode === 'REAL';
   const currentPnlSummary = algoState?.pnl_summary?.[underlying] || { realized: 0, unrealized: 0, total: 0, trades_count: 0, open_count: 0 };
   const combinedPnlSummary = algoState?.pnl_summary?.COMBINED || {
     realized: (algoState?.pnl_summary?.NIFTY?.realized || 0) + (algoState?.pnl_summary?.SENSEX?.realized || 0),
@@ -600,6 +609,7 @@ export default function StraddleAlgoPage({
   const openTrade = displayedTrades.find((t) => t.status === 'OPEN') || null;
   const closedTrades = displayedTrades.filter((t) => t.status === 'CLOSED');
   const candleLogs = algoState?.logs || [];
+  const auditLogs = Array.isArray(algoState?.audit_logs) ? algoState.audit_logs : [];
 
   // Control Handlers
   const handleStartStop = async () => {
@@ -637,6 +647,58 @@ export default function StraddleAlgoPage({
     }
   };
 
+  const handleToggleTradeMode = async (targetMode) => {
+    if (targetMode === tradeMode) return;
+    if (targetMode === 'REAL') {
+      setConfirmRealModal(true);
+      return;
+    }
+    setActionLoading(true);
+    setError('');
+    try {
+      const res = await api.setStraddleTradeMode({ underlying, trade_mode: 'PAPER' });
+      setAlgoState(res);
+      setAlgoMessage(`${underlying} switched safely to PAPER mode.`);
+      setTimeout(() => setAlgoMessage(''), 4000);
+    } catch (e) {
+      setError(e.message || 'Failed to switch trade mode.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const confirmArmRealMode = async () => {
+    setConfirmRealModal(false);
+    setActionLoading(true);
+    setError('');
+    try {
+      const res = await api.setStraddleTradeMode({ underlying, trade_mode: 'REAL' });
+      setAlgoState(res);
+      setAlgoMessage(`${underlying} armed for REAL BROKER orders (Kotak MIS • SEBI Audit Active).`);
+      setTimeout(() => setAlgoMessage(''), 5000);
+    } catch (e) {
+      setError(e.message || 'Failed to enable REAL Broker mode.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDownloadAuditCsv = async () => {
+    try {
+      const blob = await api.downloadStraddleAuditCsv();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sebi_algo_audit_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e.message || 'Failed to download SEBI Audit CSV.');
+    }
+  };
+
   const handleManualTrade = async (action) => {
     setActionLoading(true);
     setError('');
@@ -649,10 +711,10 @@ export default function StraddleAlgoPage({
         expiry_code: selectedExpiry
       });
       setAlgoState(res);
-      setAlgoMessage(`Manual Paper ${action} order executed for ${underlying} straddle!`);
+      setAlgoMessage(`Manual ${tradeMode} ${action} order executed for ${underlying} straddle!`);
       setTimeout(() => setAlgoMessage(''), 5000);
     } catch (e) {
-      setError(e.message || 'Manual paper trade failed.');
+      setError(e.message || 'Manual straddle order failed.');
     } finally {
       setActionLoading(false);
     }
@@ -664,7 +726,7 @@ export default function StraddleAlgoPage({
     try {
       const res = await api.closeStraddleAlgoTrade(tradeId);
       setAlgoState(res);
-      setAlgoMessage(`Paper Trade #${tradeId} squared off cleanly.`);
+      setAlgoMessage(`Trade #${tradeId} squared off cleanly.`);
       setTimeout(() => setAlgoMessage(''), 5000);
     } catch (e) {
       setError(e.message || 'Failed to square off trade.');
@@ -701,8 +763,12 @@ export default function StraddleAlgoPage({
                   <h1 className="text-sm sm:text-base font-black text-slate-900 tracking-tight">
                     ATM Straddle Algo Workbench
                   </h1>
-                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-200">
-                    100% PAPER MODE • 1m VWAP
+                  <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                    isRealMode
+                      ? 'bg-rose-600 text-white border-rose-700 animate-pulse'
+                      : 'bg-purple-100 text-purple-700 border-purple-200'
+                  }`}>
+                    {isRealMode ? 'REAL BROKER LIVE • 1m VWAP' : 'PAPER MODE • 1m VWAP'}
                   </span>
                   <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border flex items-center gap-1 ${
                     wsConnected ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
@@ -710,6 +776,14 @@ export default function StraddleAlgoPage({
                     <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
                     <span>{wsConnected ? 'WS LIVE' : 'WS OFFLINE'}</span>
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowRulesModal(true)}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <BookOpen className="w-3 h-3 text-blue-600" />
+                    <span>Rules &amp; SEBI</span>
+                  </button>
                 </div>
                 <p className="text-[11px] text-slate-500 font-medium hidden sm:block">
                   9:15 Open Anchored ATM Straddle • Independent NIFTY & SENSEX Engines
@@ -995,20 +1069,40 @@ export default function StraddleAlgoPage({
           <div className="lg:col-span-4 space-y-3">
             
             {/* 1. Independent Status Card (Shows NIFTY & SENSEX separately) */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+            <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm space-y-2.5">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <div className="flex items-center gap-2">
                   <div className={`p-1.5 rounded-lg border ${isAlgoRunning ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
                     <Activity className="w-4 h-4" />
                   </div>
                   <div>
                     <h2 className="text-sm font-black text-slate-900">{underlying} Straddle Algo</h2>
-                    <p className="text-[10px] text-slate-500 font-medium">Runs independently on 1m candle close</p>
+                    <p className="text-[10px] text-slate-500 font-mono">{currentCfg.algo_id || `SEBI_STRADDLE_${underlying}_V1`}</p>
                   </div>
                 </div>
-                <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-200">
-                  PAPER ONLY
-                </span>
+                {/* PAPER vs REAL BROKER Execution Control */}
+                <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-black">
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => handleToggleTradeMode('PAPER')}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition-all ${
+                      !isRealMode ? 'bg-purple-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    PAPER
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => handleToggleTradeMode('REAL')}
+                    className={`px-2 py-1 rounded-md cursor-pointer transition-all ${
+                      isRealMode ? 'bg-rose-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    REAL
+                  </button>
+                </div>
               </div>
 
               {/* Dual-Index Independent Status Strip */}
@@ -1017,6 +1111,7 @@ export default function StraddleAlgoPage({
                   const sCfg = algoState?.configs?.[sym] || {};
                   const sPnl = algoState?.pnl_summary?.[sym]?.total || 0;
                   const sRunning = Boolean(sCfg.is_running);
+                  const sReal = (sCfg.trade_mode || 'PAPER').toUpperCase() === 'REAL';
                   const isSel = sym === underlying;
                   return (
                     <button
@@ -1030,7 +1125,7 @@ export default function StraddleAlgoPage({
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-black text-slate-900">{sym}</span>
+                        <span className="font-black text-slate-900">{sym} <span className={`text-[8px] font-mono px-1 rounded ${sReal ? 'bg-rose-600 text-white' : 'bg-purple-100 text-purple-700'}`}>{sReal ? 'REAL' : 'PPR'}</span></span>
                         <span className={`text-[9px] font-mono font-black px-1.5 py-0.2 rounded ${
                           sRunning ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
                         }`}>
@@ -1129,7 +1224,7 @@ export default function StraddleAlgoPage({
               {execMode === 'MANUAL' && (
                 <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2 animate-in fade-in duration-150">
                   <div className="flex items-center justify-between text-[11px] font-bold text-amber-900">
-                    <span>Manual Straddle Paper Execution</span>
+                    <span>Manual {isRealMode ? 'REAL BROKER (MIS)' : 'Paper'} Execution</span>
                     <span className="font-mono">{lotsInput * (chartData?.lot_size || (underlying === 'SENSEX' ? 20 : 65))} Qty</span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -1156,17 +1251,18 @@ export default function StraddleAlgoPage({
               )}
 
               {/* Live Strategy Streak & Rules Summary */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] space-y-1">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 text-[10px] space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-500 font-semibold">VWAP Rule Streak (1m):</span>
+                  <span className="text-slate-600 font-bold">Live Condition Streaks (1m):</span>
                   <div className="flex items-center gap-2 font-mono font-bold">
-                    <span className="text-emerald-700">Below: {currentCfg.below_vwap_streak || 0}/2</span>
+                    <span className="text-emerald-700">FullRed&lt;VWAP: {currentCfg.below_vwap_streak || 0}/2</span>
                     <span className="text-slate-300">|</span>
                     <span className="text-rose-700">Above: {currentCfg.above_vwap_streak || 0}/2</span>
                   </div>
                 </div>
-                <div className="text-[10px] text-slate-500">
-                  Entry/Re-entry: 1st close &lt; VWAP + 2nd candle RED &amp; completely &lt; VWAP (High &lt; VWAP) • Exit: 2 closes &gt; VWAP • Intraday Auto SqOff &amp; Cutoff: <strong>3:15 PM IST</strong>
+                <div className="text-[10px] text-slate-600 leading-snug space-y-0.5">
+                  <div><strong>Entry/Re-entry:</strong> After Close &lt; VWAP, enter SELL on <strong>2nd Full RED candle</strong> completely &lt; VWAP (High &lt; VWAP; any count/green bars in between keep count).</div>
+                  <div><strong>Exit:</strong> 2 consecutive closes &gt; VWAP • <strong>Cutoff:</strong> Auto Square-off at <strong>3:15 PM IST</strong> (no new entries after).</div>
                 </div>
               </div>
             </div>
@@ -1184,7 +1280,7 @@ export default function StraddleAlgoPage({
                     <span className={`text-[10px] font-mono font-black px-2 py-0.5 rounded ${
                       openTrade.side === 'SELL' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'
                     }`}>
-                      OPEN PAPER {openTrade.side}
+                      OPEN {(openTrade.trade_mode || (openTrade.is_paper ? 'PAPER' : 'REAL'))} {openTrade.side}
                     </span>
                     <span className="text-xs font-bold font-mono">{openTrade.underlying} {openTrade.strike}</span>
                   </div>
@@ -1219,70 +1315,80 @@ export default function StraddleAlgoPage({
                   className="w-full py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-black text-xs uppercase tracking-wide flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>Square Off {openTrade.underlying} Straddle (Paper)</span>
+                  <span>Square Off {openTrade.underlying} Straddle ({openTrade.trade_mode || (openTrade.is_paper ? 'Paper' : 'Real')})</span>
                 </button>
               </div>
               );
             })()}
 
-            {/* 3. Tabbed Section: 1-Min Candle Activity Log & Trade Ledger */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm flex flex-col">
+            {/* 3. Tabbed Section: Compact 1-Min Candle Logs, Trades & SEBI Audit Trail */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-sm flex flex-col">
               
               {/* Tabs */}
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 mb-2.5">
-                <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs font-bold w-full">
+              <div className="flex items-center justify-between gap-1 pb-2 border-b border-slate-200 mb-2">
+                <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-bold w-full">
                   <button
                     type="button"
                     onClick={() => setRightTab('LOGS')}
-                    className={`flex-1 py-1.5 px-2 rounded-md flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    className={`flex-1 py-1 px-1.5 rounded-md flex items-center justify-center gap-1 transition-all cursor-pointer ${
                       rightTab === 'LOGS' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>1m Candle Log ({candleLogs.length})</span>
+                    <FileText className="w-3 h-3" />
+                    <span>1m Log ({candleLogs.length})</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setRightTab('TRADES')}
-                    className={`flex-1 py-1.5 px-2 rounded-md flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    className={`flex-1 py-1 px-1.5 rounded-md flex items-center justify-center gap-1 transition-all cursor-pointer ${
                       rightTab === 'TRADES' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    <ListOrdered className="w-3.5 h-3.5" />
-                    <span>Trades ({displayedTrades.length})</span>
+                    <ListOrdered className="w-3 h-3" />
+                    <span>Trades ({allTodayTrades.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('AUDIT')}
+                    className={`flex-1 py-1 px-1.5 rounded-md flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                      rightTab === 'AUDIT' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Shield className="w-3 h-3 text-blue-600" />
+                    <span>SEBI Audit ({auditLogs.length})</span>
                   </button>
                 </div>
               </div>
 
-              {/* Tab 1: Minute-by-Minute 1m Candle Close & Algo Decision Log */}
+              {/* Tab 1: Ultra-Compact Professional Minute-by-Minute 1m Evaluation Log */}
               {rightTab === 'LOGS' && (
-                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                <div className="space-y-1 max-h-[430px] overflow-y-auto pr-0.5">
                   {candleLogs.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-400 font-medium">
-                      Click <strong>Start {underlying} Algo</strong> to record every 1-minute candle close and decision rationale.
+                      Click <strong>Start {underlying} Algo</strong> to record every 1-minute candle evaluation and condition status.
                     </div>
                   ) : (
                     candleLogs.map((log) => {
                       const badgeCls = DECISION_BADGES[log.decision] || 'bg-slate-100 text-slate-700 border-slate-200';
                       const isBelow = Number(log.straddle_close) < Number(log.curr_day_vwap);
                       return (
-                        <div key={log.id} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 text-[11px] space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono font-bold text-slate-800">{log.candle_time_ist}</span>
-                            <span className={`text-[9px] font-mono font-black px-1.5 py-0.5 rounded border ${badgeCls}`}>
+                        <div key={log.id} className="px-2 py-1 rounded-lg border border-slate-200/80 bg-slate-50/60 text-[10px] leading-tight">
+                          <div className="flex items-center justify-between gap-1.5 font-mono">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-bold text-slate-800 shrink-0">{log.candle_time_ist}</span>
+                              <span className="text-slate-500 truncate">
+                                O:{Number(log.straddle_open).toFixed(1)} H:{Number(log.straddle_high).toFixed(1)} C:<strong className={isBelow ? 'text-emerald-700' : 'text-rose-700'}>{Number(log.straddle_close).toFixed(1)}</strong>
+                                {' '}VW:<strong className="text-purple-700">{Number(log.curr_day_vwap).toFixed(1)}</strong>
+                              </span>
+                            </div>
+                            <span className={`text-[8.5px] font-mono font-black px-1 py-0.2 rounded border shrink-0 ${badgeCls}`}>
                               {log.decision}
                             </span>
                           </div>
-                          <div className="flex items-center justify-between font-mono text-[10px] text-slate-600">
-                            <span>
-                              Close: <strong className={isBelow ? 'text-emerald-700' : 'text-rose-700'}>₹{Number(log.straddle_close).toFixed(2)}</strong>
-                            </span>
-                            <span>
-                              VWAP: <strong className="text-purple-700">₹{Number(log.curr_day_vwap).toFixed(2)}</strong>
-                            </span>
-                            <span className="text-slate-500">{log.position_before} → {log.position_after}</span>
+                          <div className="text-[10px] text-slate-700 mt-0.5 flex items-baseline justify-between gap-2">
+                            <span className="leading-snug">{log.reason}</span>
+                            <span className="font-mono text-[9px] text-slate-400 shrink-0">{log.position_before}→{log.position_after}</span>
                           </div>
-                          <p className="text-[11px] text-slate-700 leading-snug">{log.reason}</p>
                         </div>
                       );
                     })
@@ -1290,32 +1396,32 @@ export default function StraddleAlgoPage({
                 </div>
               )}
 
-              {/* Tab 2: Paper Trade Ledger (Combined Day P&L & Ongoing/Completed Trades) */}
+              {/* Tab 2: Paper/Real Trade Ledger (Combined Day P&L & Ongoing/Completed Trades) */}
               {rightTab === 'TRADES' && (() => {
                 const tradesList = tradesScope === 'ALL' ? allTodayTrades : displayedTrades;
                 return (
-                <div className="space-y-2 max-h-[410px] overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-[430px] overflow-y-auto pr-0.5">
                   {/* Combined Day P&L Strip (All Trades Taken Today) */}
-                  <div className="bg-slate-900 text-white p-2.5 rounded-xl space-y-1.5">
+                  <div className="bg-slate-900 text-white p-2 rounded-xl space-y-1">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-bold uppercase tracking-wider text-slate-300">Combined Day P&amp;L (NIFTY + SENSEX)</span>
                       <span className="font-mono text-slate-300">{combinedPnlSummary.trades_count} Trades</span>
                     </div>
                     <div className="grid grid-cols-3 gap-1.5 text-center text-[10px] font-mono">
-                      <div className="bg-white/5 rounded-lg py-1">
-                        <span className="text-slate-400 block font-sans">Realized</span>
+                      <div className="bg-white/5 rounded-lg py-0.5">
+                        <span className="text-slate-400 block font-sans text-[9px]">Realized</span>
                         <strong className={combinedPnlSummary.realized >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                           {combinedPnlSummary.realized >= 0 ? '+' : ''}₹{combinedPnlSummary.realized.toFixed(0)}
                         </strong>
                       </div>
-                      <div className="bg-white/5 rounded-lg py-1">
-                        <span className="text-slate-400 block font-sans">Unrealized</span>
+                      <div className="bg-white/5 rounded-lg py-0.5">
+                        <span className="text-slate-400 block font-sans text-[9px]">Unrealized</span>
                         <strong className={combinedPnlSummary.unrealized >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                           {combinedPnlSummary.unrealized >= 0 ? '+' : ''}₹{combinedPnlSummary.unrealized.toFixed(0)}
                         </strong>
                       </div>
-                      <div className="bg-white/10 rounded-lg py-1">
-                        <span className="text-slate-300 block font-sans">Day Total</span>
+                      <div className="bg-white/10 rounded-lg py-0.5">
+                        <span className="text-slate-300 block font-sans text-[9px]">Day Total</span>
                         <strong className={combinedPnlSummary.total >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
                           {combinedPnlSummary.total >= 0 ? '+' : ''}₹{combinedPnlSummary.total.toFixed(2)}
                         </strong>
@@ -1349,11 +1455,12 @@ export default function StraddleAlgoPage({
 
                   {tradesList.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-400 font-medium">
-                      No paper trades placed yet today.
+                      No trades placed yet today.
                     </div>
                   ) : (
                     tradesList.map((t) => {
                       const isClosed = t.status === 'CLOSED';
+                      const tIsReal = (t.trade_mode === 'REAL' || t.is_paper === 0);
                       const wsLegLtp = straddleLive?.[t.underlying]?.straddle_ltp;
                       const curLiveP = (!isClosed && wsLegLtp > 0)
                         ? Number(wsLegLtp)
@@ -1364,10 +1471,15 @@ export default function StraddleAlgoPage({
                         ? Number(t.realized_pnl || 0)
                         : ((t.side === 'SELL' ? (Number(t.entry_straddle_price) - curLiveP) : (curLiveP - Number(t.entry_straddle_price))) * Number(t.quantity || 0));
                       return (
-                        <div key={t.id} className="p-2.5 rounded-xl border border-slate-200 bg-white text-[11px] space-y-1.5 shadow-2xs">
+                        <div key={t.id} className="p-2 rounded-xl border border-slate-200 bg-white text-[10px] space-y-1 shadow-2xs">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`text-[9px] font-mono font-black px-1.5 py-0.5 rounded ${
+                            <div className="flex items-center gap-1">
+                              <span className={`text-[8.5px] font-mono font-black px-1 py-0.2 rounded ${
+                                tIsReal ? 'bg-rose-600 text-white' : 'bg-slate-200 text-slate-700'
+                              }`}>
+                                {tIsReal ? 'REAL' : 'PPR'}
+                              </span>
+                              <span className={`text-[8.5px] font-mono font-black px-1 py-0.2 rounded ${
                                 t.side === 'SELL' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
                               }`}>
                                 {t.side}
@@ -1375,33 +1487,40 @@ export default function StraddleAlgoPage({
                               <span className="font-mono font-bold text-slate-900">
                                 {t.underlying} {t.strike} ({t.lots}L)
                               </span>
-                              <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                              <span className="text-[8.5px] font-mono px-1 rounded bg-purple-50 text-purple-700 border border-purple-200">
                                 {t.mode}
                               </span>
                             </div>
-                            <span className={`font-mono font-black text-xs ${pnl >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            <span className={`font-mono font-black text-[11px] ${pnl >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                               {pnl >= 0 ? '+' : ''}₹{pnl.toFixed(2)}
                             </span>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2 text-[10px] font-mono text-slate-600 bg-slate-50 p-1.5 rounded-lg">
+                          <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono text-slate-600 bg-slate-50 px-1.5 py-1 rounded-lg">
                             <div>
-                              <span className="text-slate-400 block font-sans">Entry ({t.entry_time_ist})</span>
+                              <span className="text-slate-400 block font-sans text-[9px]">Entry ({t.entry_time_ist})</span>
                               <strong>₹{Number(t.entry_straddle_price).toFixed(2)}</strong>
-                              <span className="text-slate-400"> (VWAP ₹{Number(t.entry_vwap || 0).toFixed(1)})</span>
+                              <span className="text-slate-400"> (VW {Number(t.entry_vwap || 0).toFixed(1)})</span>
                             </div>
                             <div>
-                              <span className="text-slate-400 block font-sans">
+                              <span className="text-slate-400 block font-sans text-[9px]">
                                 {isClosed ? `Exit (${t.exit_time_ist})` : 'Live LTP'}
                               </span>
-                              <strong>
-                                ₹{Number(isClosed ? t.exit_straddle_price : curLiveP).toFixed(2)}
-                              </strong>
+                              <strong>₹{Number(isClosed ? t.exit_straddle_price : curLiveP).toFixed(2)}</strong>
                               {isClosed && t.exit_vwap ? (
-                                <span className="text-slate-400"> (VWAP ₹{Number(t.exit_vwap).toFixed(1)})</span>
+                                <span className="text-slate-400"> (VW {Number(t.exit_vwap).toFixed(1)})</span>
                               ) : null}
                             </div>
                           </div>
+
+                          {tIsReal && (t.ce_entry_order_id || t.pe_entry_order_id) && (
+                            <div className="font-mono text-[9px] text-slate-500 flex flex-wrap gap-x-2">
+                              {t.ce_entry_order_id && <span>En CE#{t.ce_entry_order_id}</span>}
+                              {t.pe_entry_order_id && <span>PE#{t.pe_entry_order_id}</span>}
+                              {t.ce_exit_order_id && <span>• Ex CE#{t.ce_exit_order_id}</span>}
+                              {t.pe_exit_order_id && <span>PE#{t.pe_exit_order_id}</span>}
+                            </div>
+                          )}
 
                           {!isClosed && (
                             <button
@@ -1410,12 +1529,83 @@ export default function StraddleAlgoPage({
                               onClick={() => handleSquareOffTrade(t.id)}
                               className="w-full py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10px] cursor-pointer"
                             >
-                              Square Off Paper Trade
+                              Square Off {tIsReal ? 'REAL' : 'Paper'} Trade
                             </button>
                           )}
                         </div>
                       );
                     })
+                  )}
+                </div>
+                );
+              })()}
+
+              {/* Tab 3: SEBI Algo Order Audit Trail (Every Broker/Paper Leg Order + Reason) */}
+              {rightTab === 'AUDIT' && (() => {
+                const filteredAudits = auditLogs.filter((a) => auditFilterMode === 'ALL' || a.execution_mode === auditFilterMode);
+                return (
+                <div className="space-y-1.5 max-h-[430px] overflow-y-auto pr-0.5">
+                  <div className="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-1.5">
+                    <div className="flex gap-1 text-[9.5px] font-bold">
+                      {['ALL', 'REAL', 'PAPER'].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setAuditFilterMode(m)}
+                          className={`px-2 py-0.5 rounded cursor-pointer ${
+                            auditFilterMode === m ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadAuditCsv}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[9.5px] font-bold cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Export SEBI CSV</span>
+                    </button>
+                  </div>
+
+                  {filteredAudits.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400 font-medium">
+                      No SEBI order audit records yet for selected filter.
+                    </div>
+                  ) : (
+                    filteredAudits.map((a) => (
+                      <div key={a.id} className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50/70 text-[10px] space-y-0.5">
+                        <div className="flex items-center justify-between gap-1 font-mono">
+                          <div className="flex items-center gap-1">
+                            <span className={`text-[8.5px] font-black px-1 rounded ${a.execution_mode === 'REAL' ? 'bg-rose-600 text-white' : 'bg-purple-100 text-purple-800'}`}>
+                              {a.execution_mode}
+                            </span>
+                            <span className={`font-bold ${a.transaction_type === 'S' ? 'text-rose-700' : 'text-emerald-700'}`}>
+                              {a.transaction_type === 'S' ? 'SELL' : 'BUY'} {a.trading_symbol}
+                            </span>
+                            <span className="text-slate-500">({a.quantity})</span>
+                          </div>
+                          <span className={`text-[8.5px] font-black px-1 rounded border ${
+                            ['EXECUTED', 'PLACED'].includes(a.order_status) ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : (a.order_status === 'PAPER_SIMULATED' ? 'bg-slate-100 text-slate-700 border-slate-300' : 'bg-rose-50 text-rose-700 border-rose-200')
+                          }`}>
+                            {a.order_status}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 font-mono text-[9px] text-slate-500">
+                          <span>{a.created_at?.replace('T', ' ').slice(0, 23)} IST</span>
+                          <span>Algo: <strong>{a.algo_id}</strong></span>
+                          <span>Fill: <strong>₹{Number(a.fill_price || 0).toFixed(2)}</strong></span>
+                          {a.broker_order_id && <span>Ord#: <strong>{a.broker_order_id}</strong></span>}
+                          {a.client_static_ip && <span>IP: {a.client_static_ip}</span>}
+                        </div>
+                        <p className="text-[10px] text-slate-700 leading-snug">
+                          <strong>Reason:</strong> {a.signal_reason}
+                        </p>
+                      </div>
+                    ))
                   )}
                 </div>
                 );
@@ -1427,6 +1617,78 @@ export default function StraddleAlgoPage({
         </div>
 
       </main>
+
+      {/* Strategy Rules, Kotak Rate Limits & SEBI Audit Specification Modal */}
+      {showRulesModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-blue-600" />
+                <h3 className="text-sm font-black text-slate-900">ATM Straddle Algo Rules, Broker Limits &amp; SEBI Compliance</h3>
+              </div>
+              <button type="button" onClick={() => setShowRulesModal(false)} className="p-1 rounded-lg hover:bg-slate-200 text-slate-500 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3 text-xs text-slate-700">
+              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1">
+                <h4 className="font-black text-blue-950">1. Straddle Chart &amp; Anchoring Rules</h4>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  <li>ATM strike is anchored to the day&apos;s <strong>09:15 IST Index Open</strong> (NIFTY: 50 step, SENSEX: 100 step).</li>
+                  <li>Candles fetched directly from Kotak Neo Historical API (`market-data/1.0/historical/details`) for Prev Working Day + Current Day (`09:15–15:29`), refreshed at 1m intervals in RAM (zero SQLite option candle storage).</li>
+                  <li>VWAP Source: <strong>(Open + Close) / 2</strong>. Prev VWAP anchors from Prev Working Day open; Curr VWAP resets at 09:15 today.</li>
+                </ul>
+              </div>
+              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+                <h4 className="font-black text-emerald-950">2. Autonomous 1-Minute Entry, Exit &amp; Intraday Rules</h4>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  <li><strong>Entry &amp; Re-entry (SELL):</strong> Once Straddle closes below Current-Day VWAP (`Close &lt; VWAP`), wait for <strong>2 full RED 1m candles</strong> closed completely below VWAP (`Close &lt; Open` AND `High &lt; VWAP`). Intermediate green or wick-touching bars below VWAP do not reset the count (can be 2nd, 3rd, or later red candle). Closing strictly above VWAP resets the counter.</li>
+                  <li><strong>Exit:</strong> Exit active Short Straddle when <strong>2 consecutive 1m candles</strong> close strictly above Current-Day VWAP (`Close &gt; VWAP`).</li>
+                  <li><strong>3:15 PM Intraday Cutoff:</strong> All open trades (`AUTO` &amp; `MANUAL`, `PAPER` &amp; `REAL`) automatically square off at <strong>15:15 IST</strong>; no new entries allowed at or after 15:15 IST.</li>
+                </ul>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1">
+                <h4 className="font-black text-amber-950">3. Kotak Neo API Rate Limits &amp; SEBI Algo Audit (SEBI/HO/MIRSD/MIRSD-PoD/P/CIR/2025/0000013)</h4>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  <li><strong>Kotak Historical API:</strong> ~1 req/sec sustained limit (`1.05s` paced lock); 1m–5m max 30 days/call, 10m–15m 60 days, 30m–60m 90 days, D/W 180 days.</li>
+                  <li><strong>Kotak Quotes API:</strong> 25 req/sec, max 50 instruments per batch call (`get_batch_quotes`).</li>
+                  <li><strong>Kotak Order API &amp; SEBI OPS Threshold:</strong> Broker allows up to 10 orders/sec (~10,000 orders/day); our engine throttles to <strong>≤ 8 orders/sec</strong> cleanly under SEBI&apos;s 10 OPS self-coded threshold.</li>
+                  <li><strong>SEBI Audit Trail (`algo_order_audit_log`):</strong> Every REAL and PAPER leg order logs millisecond IST timestamp, Unique `Algo ID`, Origin Static IP, Client Order Tag, Broker Order ID, Fill Price, full parameter snapshot JSON, and exact <strong>Signal Reason Why Order Was Sent</strong> (exportable CSV for 5-year archiving).</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Arming REAL BROKER Mode Modal */}
+      {confirmRealModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border-2 border-rose-500 shadow-2xl max-w-md w-full p-5 space-y-3">
+            <div className="flex items-center gap-2 text-rose-700">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-sm font-black">Enable REAL BROKER Orders for {underlying}?</h3>
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Switching <strong>{underlying}</strong> to <strong>REAL</strong> mode will route real live intraday (<strong>MIS • MKT</strong>) orders for both CE &amp; PE legs directly to your Kotak Neo account when entry/exit/3:15 PM rules fire (or when you click Manual Sell/Buy).
+            </p>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] font-mono text-slate-600 space-y-0.5">
+              <div>SEBI Algo ID: <strong>{currentCfg.algo_id || `SEBI_STRADDLE_${underlying}_V1`}</strong></div>
+              <div>Order Rate Cap: <strong>≤ 8 OPS</strong> (SEBI &lt; 10 OPS compliant)</div>
+              <div>Audit Logging: <strong>Full Signal + Broker Order ID + Static IP</strong></div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setConfirmRealModal(false)} className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer">
+                Stay in Paper
+              </button>
+              <button type="button" onClick={confirmArmRealMode} className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer">
+                Arm REAL Broker ({underlying})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

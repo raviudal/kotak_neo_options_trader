@@ -103,8 +103,18 @@ export const api = {
   startStraddleAlgo: (payload) => apiRequest("/api/algo/straddle/start", { method: "POST", body: JSON.stringify(payload) }),
   stopStraddleAlgo: (payload) => apiRequest("/api/algo/straddle/stop", { method: "POST", body: JSON.stringify(payload) }),
   setStraddleAlgoMode: (payload) => apiRequest("/api/algo/straddle/mode", { method: "POST", body: JSON.stringify(payload) }),
+  setStraddleTradeMode: (payload) => apiRequest("/api/algo/straddle/trade-mode", { method: "POST", body: JSON.stringify(payload) }),
   placeStraddleManualOrder: (payload) => apiRequest("/api/algo/straddle/manual-order", { method: "POST", body: JSON.stringify(payload) }),
   closeStraddleAlgoTrade: (tradeId) => apiRequest(`/api/algo/straddle/trades/${tradeId}/close`, { method: "POST" }),
+  getStraddleAuditLogs: (underlying = "", mode = "") => apiRequest(`/api/algo/straddle/audit?limit=250${underlying ? `&underlying=${encodeURIComponent(underlying)}` : ''}${mode ? `&execution_mode=${encodeURIComponent(mode)}` : ''}`),
+  downloadStraddleAuditCsv: async () => {
+    const token = localStorage.getItem("token");
+    const res = await fetch("/api/algo/straddle/audit/export", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    if (!res.ok) throw new Error("Failed to export SEBI audit CSV");
+    return res.blob();
+  },
   refreshMaster: () => apiRequest("/api/market/refresh-master", { method: "POST" }),
 
   // System & Server Health

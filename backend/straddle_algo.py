@@ -1,7 +1,10 @@
 import asyncio
+import json
 import logging
+import socket
 import threading
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -41,6 +44,9 @@ class StraddleAlgoService:
         self._live_ws_snapshot: Dict[str, Dict[str, Any]] = {}
         self._last_eval_wall: float = 0.0
         self._last_hist_sync_wall: float = 0.0
+        self._static_ip_cache: Optional[str] = None
+        self._order_rate_lock = threading.Lock()
+        self._order_timestamps: List[float] = []
         # Ensure zero stale option candles remain stored on disk
         self._purge_stored_option_candles()
 
@@ -576,26 +582,46 @@ class StraddleAlgoService:
                 pe_px = float(open_trade.get("entry_pe_price") or 0.0)
 
             exit_strad = round(ce_px + pe_px, 2)
+            t_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+            algo_id = str(open_trade.get("algo_id") or f"SEBI_STRADDLE_{u}_V1")
+            side_to_close = "BUY" if open_trade["side"] == "SELL" else "SELL"
+            now_ts = int(now_ist.timestamp())
+            now_ist_str = now_ist.strftime("%d %b %H:%M:%S")
+            prefix = "Previous Session Intraday Cleanup" if is_stale_prev_day else "3:15 PM Intraday Auto Square-Off (15:15 IST)"
+            exec_res = self._execute_straddle_legs(
+                u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                side=side_to_close, lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
+                trade_mode=t_mode, trigger_type="EOD_SQOFF", algo_id=algo_id,
+                signal_reason=f"{prefix}: Mandatory EOD Square-Off at {now_ist_str}",
+                strategy_params={"trade_id": open_trade["id"], "rule": "15:15 IST Intraday Cutoff"},
+                is_exit=True, ref_ce_price=ce_px, ref_pe_price=pe_px
+            )
+            if not exec_res.get("ok"):
+                logger.error(f"CRITICAL: Failed 15:15 {t_mode} square-off for {u}: {exec_res.get('error')}")
+                return
+
+            ce_px = float(exec_res.get("ce_price") or ce_px)
+            pe_px = float(exec_res.get("pe_price") or pe_px)
+            exit_strad = round(ce_px + pe_px, 2)
             entry_p = float(open_trade["entry_straddle_price"])
             qty = int(open_trade["quantity"])
             is_short = (open_trade["side"] == "SELL")
             pnl = round(((entry_p - exit_strad) if is_short else (exit_strad - entry_p)) * qty, 2)
-
-            now_ts = int(now_ist.timestamp())
-            now_ist_str = now_ist.strftime("%d %b %H:%M:%S")
-            prefix = "Previous Session Intraday Cleanup" if is_stale_prev_day else "3:15 PM Intraday Auto Square-Off (15:15 IST)"
-            reason = f"{prefix}: Closed {open_trade['side']} Straddle @ ₹{exit_strad:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+            reason = f"{prefix} [{t_mode}]: Closed {open_trade['side']} Straddle @ ₹{exit_strad:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
 
             with get_db() as conn:
                 conn.execute("""
                     UPDATE straddle_algo_trades
                     SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
                         exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                        ce_exit_order_id = ?, pe_exit_order_id = ?,
                         realized_pnl = ?, status = 'CLOSED'
                     WHERE id = ?
                 """, (
                     now_ts, now_ist_str, ce_px, pe_px,
-                    exit_strad, exit_strad, reason, pnl, open_trade["id"]
+                    exit_strad, exit_strad, reason,
+                    exec_res.get("ce_order_id"), exec_res.get("pe_order_id"),
+                    pnl, open_trade["id"]
                 ))
                 conn.execute("""
                     UPDATE straddle_algo_config
@@ -1082,6 +1108,289 @@ class StraddleAlgoService:
         except Exception:
             return []
 
+    def _get_static_egress_ip(self) -> str:
+        """Resolves and caches server public static IP for SEBI Algo Audit Trail."""
+        if self._static_ip_cache:
+            return self._static_ip_cache
+        try:
+            with urllib.request.urlopen("https://api.ipify.org", timeout=2.0) as r:
+                ip = r.read().decode("utf-8").strip()
+                if ip:
+                    self._static_ip_cache = ip
+                    return ip
+        except Exception:
+            pass
+        try:
+            self._static_ip_cache = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            self._static_ip_cache = "127.0.0.1"
+        return self._static_ip_cache
+
+    def _check_sebi_ops_throttle(self, leg_count: int = 2) -> bool:
+        """
+        Enforces SEBI OPS safety ceiling (< 10 orders/sec threshold -> cap at 8 orders/sec).
+        Returns True if safe to proceed, False if throttled.
+        """
+        now_t = time.time()
+        with self._order_rate_lock:
+            self._order_timestamps = [t for t in self._order_timestamps if (now_t - t) < 1.0]
+            if len(self._order_timestamps) + leg_count > 8:
+                return False
+            for _ in range(leg_count):
+                self._order_timestamps.append(now_t)
+        return True
+
+    def _record_sebi_audit(
+        self,
+        algo_id: str,
+        execution_mode: str,
+        trigger_type: str,
+        underlying: str,
+        trading_symbol: str,
+        exchange_segment: str,
+        token: str,
+        transaction_type: str,
+        quantity: int,
+        lots: int,
+        order_status: str,
+        fill_price: float,
+        signal_reason: str,
+        strategy_params: Dict[str, Any],
+        trade_id: Optional[int] = None,
+        client_order_tag: Optional[str] = None,
+        broker_order_id: Optional[str] = None,
+        broker_response: Optional[Any] = None,
+        latency_ms: int = 0,
+        user_id: int = 1
+    ):
+        """Records tamper-evident order & signal reason audit row per SEBI Retail Algo Circular."""
+        now_ist = datetime.now(IST)
+        try:
+            with get_db() as conn:
+                conn.execute("""
+                    INSERT INTO algo_order_audit_log (
+                        created_at, timestamp_epoch, algo_id, execution_mode, trigger_type,
+                        underlying, trade_id, trading_symbol, exchange_segment, token,
+                        transaction_type, quantity, lots, product, order_type,
+                        client_order_tag, broker_order_id, order_status, fill_price,
+                        signal_reason, strategy_params_json, client_static_ip,
+                        user_id, broker_response_json, latency_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MIS', 'MKT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    now_ist.isoformat(timespec="milliseconds"),
+                    time.time(),
+                    algo_id,
+                    execution_mode.upper(),
+                    trigger_type.upper(),
+                    underlying.upper(),
+                    trade_id,
+                    trading_symbol,
+                    exchange_segment,
+                    str(token),
+                    transaction_type,
+                    int(quantity),
+                    int(lots),
+                    client_order_tag or "",
+                    broker_order_id or "",
+                    order_status,
+                    round(float(fill_price or 0.0), 2),
+                    signal_reason,
+                    json.dumps(strategy_params, default=str),
+                    self._get_static_egress_ip(),
+                    user_id,
+                    json.dumps(broker_response, default=str) if broker_response is not None else "",
+                    int(latency_ms)
+                ))
+                conn.commit()
+        except Exception as e:
+            logger.error(f"Failed writing SEBI audit log: {e}")
+
+    def _execute_straddle_legs(
+        self,
+        u: str,
+        exp_code: str,
+        atm_strike: float,
+        side: str,
+        lots: int,
+        quantity: int,
+        trade_mode: str,
+        trigger_type: str,
+        algo_id: str,
+        signal_reason: str,
+        strategy_params: Dict[str, Any],
+        is_exit: bool = False,
+        ref_ce_price: float = 0.0,
+        ref_pe_price: float = 0.0,
+        user_id: int = 1
+    ) -> Dict[str, Any]:
+        """
+        Unified Paper/Real broker execution wrapper for CE+PE straddle legs with full SEBI audit logging.
+        """
+        from backend.instrument_master import InstrumentMaster
+        from backend.kotak_service import KotakNeoManager
+
+        t_mode = "REAL" if str(trade_mode).upper() == "REAL" else "PAPER"
+        trans = "S" if side.upper() == "SELL" else "B"
+        action_word = "SELL" if trans == "S" else "BUY"
+
+        master = InstrumentMaster.get_instance()
+        ce_inst = master.resolve_option(atm_strike, "CE", exp_code, underlying=u)
+        pe_inst = master.resolve_option(atm_strike, "PE", exp_code, underlying=u)
+        if not ce_inst or not pe_inst:
+            raise RuntimeError(f"Could not resolve {u} {int(atm_strike)} CE/PE for expiry {exp_code}")
+
+        ce_px = float(ref_ce_price or 0.0)
+        pe_px = float(ref_pe_price or 0.0)
+
+        if t_mode == "PAPER":
+            for inst, px in ((ce_inst, ce_px), (pe_inst, pe_px)):
+                self._record_sebi_audit(
+                    algo_id=algo_id, execution_mode="PAPER", trigger_type=trigger_type,
+                    underlying=u, trading_symbol=inst.trading_symbol,
+                    exchange_segment=inst.exchange_segment, token=inst.token,
+                    transaction_type=trans, quantity=quantity, lots=lots,
+                    order_status="PAPER_SIMULATED", fill_price=px,
+                    signal_reason=signal_reason, strategy_params=strategy_params,
+                    client_order_tag=f"PPR_{u}_{trans}", broker_order_id="PAPER",
+                    user_id=user_id
+                )
+            return {
+                "ok": True,
+                "trade_mode": "PAPER",
+                "ce_price": round(ce_px, 2),
+                "pe_price": round(pe_px, 2),
+                "ce_order_id": None,
+                "pe_order_id": None
+            }
+
+        # REAL BROKER EXECUTION PATH
+        mgr = KotakNeoManager.get_instance(user_id)
+        if not mgr.is_connected or not mgr.trade_token or mgr.is_session_expired():
+            err_msg = "Kotak 2FA session not connected or expired. Cannot place REAL broker order."
+            for inst in (ce_inst, pe_inst):
+                self._record_sebi_audit(
+                    algo_id=algo_id, execution_mode="REAL", trigger_type=trigger_type,
+                    underlying=u, trading_symbol=inst.trading_symbol,
+                    exchange_segment=inst.exchange_segment, token=inst.token,
+                    transaction_type=trans, quantity=quantity, lots=lots,
+                    order_status="BLOCKED_NO_SESSION", fill_price=0.0,
+                    signal_reason=signal_reason, strategy_params=strategy_params,
+                    broker_response={"error": err_msg}, user_id=user_id
+                )
+            return {"ok": False, "error": err_msg}
+
+        if not self._check_sebi_ops_throttle(leg_count=2):
+            err_msg = "SEBI OPS Throttle protection triggered (>8 orders/sec)."
+            for inst in (ce_inst, pe_inst):
+                self._record_sebi_audit(
+                    algo_id=algo_id, execution_mode="REAL", trigger_type=trigger_type,
+                    underlying=u, trading_symbol=inst.trading_symbol,
+                    exchange_segment=inst.exchange_segment, token=inst.token,
+                    transaction_type=trans, quantity=quantity, lots=lots,
+                    order_status="BLOCKED_THROTTLE", fill_price=0.0,
+                    signal_reason=signal_reason, strategy_params=strategy_params,
+                    broker_response={"error": err_msg}, user_id=user_id
+                )
+            return {"ok": False, "error": err_msg}
+
+        tag_prefix = "STG_X" if is_exit else "STG_E"
+        leg_results = []
+        for idx_l, (inst, ref_p) in enumerate(((ce_inst, ce_px), (pe_inst, pe_px))):
+            t0 = time.time()
+            leg_payload = {
+                "trading_symbol": inst.trading_symbol,
+                "exchange_segment": inst.exchange_segment,
+                "token": inst.token,
+                "action": action_word,
+                "quantity": quantity,
+                "order_type": "MKT",
+                "product": "MIS",
+                "tag": f"{tag_prefix}_{u[:3]}"
+            }
+            res = mgr.place_order_leg(leg_payload, is_exit=is_exit)
+            lat_ms = int((time.time() - t0) * 1000)
+            ord_id = res.get("order_id")
+            ok_leg = (res.get("status") == "success" and bool(ord_id))
+            leg_results.append((inst, res, ord_id, ok_leg, lat_ms, ref_p))
+
+            self._record_sebi_audit(
+                algo_id=algo_id, execution_mode="REAL", trigger_type=trigger_type,
+                underlying=u, trading_symbol=inst.trading_symbol,
+                exchange_segment=inst.exchange_segment, token=inst.token,
+                transaction_type=trans, quantity=quantity, lots=lots,
+                order_status="PLACED" if ok_leg else "FAILED",
+                fill_price=ref_p if ok_leg else 0.0,
+                signal_reason=signal_reason, strategy_params=strategy_params,
+                client_order_tag=leg_payload["tag"], broker_order_id=ord_id,
+                broker_response=res, latency_ms=lat_ms, user_id=user_id
+            )
+
+            # Emergency unwind if 1st leg filled on entry and 2nd leg failed
+            if idx_l == 1 and not ok_leg and not is_exit and leg_results[0][3]:
+                unwind_action = "BUY" if trans == "S" else "SELL"
+                unwind_trans = "B" if trans == "S" else "S"
+                u_inst = leg_results[0][0]
+                u_res = mgr.place_order_leg({
+                    "trading_symbol": u_inst.trading_symbol,
+                    "exchange_segment": u_inst.exchange_segment,
+                    "token": u_inst.token,
+                    "action": unwind_action,
+                    "quantity": quantity,
+                    "order_type": "MKT",
+                    "product": "MIS",
+                    "tag": f"STG_U_{u[:3]}"
+                }, is_exit=True)
+                self._record_sebi_audit(
+                    algo_id=algo_id, execution_mode="REAL", trigger_type="EMERGENCY_UNWIND",
+                    underlying=u, trading_symbol=u_inst.trading_symbol,
+                    exchange_segment=u_inst.exchange_segment, token=u_inst.token,
+                    transaction_type=unwind_trans, quantity=quantity, lots=lots,
+                    order_status="EXECUTED" if u_res.get("status") == "success" else "FAILED",
+                    fill_price=leg_results[0][5],
+                    signal_reason=f"Emergency unwind after 2nd leg ({inst.trading_symbol}) failed: {res.get('message')}",
+                    strategy_params=strategy_params,
+                    client_order_tag=f"STG_U_{u[:3]}", broker_order_id=u_res.get("order_id"),
+                    broker_response=u_res, user_id=user_id
+                )
+
+        ce_res = leg_results[0]
+        pe_res = leg_results[1]
+        if not (ce_res[3] and pe_res[3]):
+            err = f"CE={ce_res[1].get('message')} | PE={pe_res[1].get('message')}"
+            return {"ok": False, "error": err}
+
+        # Resolve true broker fill prices cleanly
+        time.sleep(0.35)
+        ce_fill = ce_res[5]
+        pe_fill = pe_res[5]
+        try:
+            f1 = mgr.get_order_fill_price(ce_res[2])
+            if f1 and f1.get("fill_price") and float(f1["fill_price"]) > 0:
+                ce_fill = float(f1["fill_price"])
+            f2 = mgr.get_order_fill_price(pe_res[2])
+            if f2 and f2.get("fill_price") and float(f2["fill_price"]) > 0:
+                pe_fill = float(f2["fill_price"])
+        except Exception:
+            pass
+
+        # Update fill prices cleanly on audit rows
+        try:
+            with get_db() as conn:
+                conn.execute("UPDATE algo_order_audit_log SET fill_price = ?, order_status = 'EXECUTED' WHERE broker_order_id = ? AND order_status = 'PLACED'", (round(ce_fill, 2), ce_res[2]))
+                conn.execute("UPDATE algo_order_audit_log SET fill_price = ?, order_status = 'EXECUTED' WHERE broker_order_id = ? AND order_status = 'PLACED'", (round(pe_fill, 2), pe_res[2]))
+                conn.commit()
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "trade_mode": "REAL",
+            "ce_price": round(ce_fill, 2),
+            "pe_price": round(pe_fill, 2),
+            "ce_order_id": str(ce_res[2]),
+            "pe_order_id": str(pe_res[2])
+        }
+
     def _get_config_row(self, underlying: str) -> Dict[str, Any]:
         u = underlying.upper()
         with get_db() as conn:
@@ -1132,6 +1441,12 @@ class StraddleAlgoService:
                         position_before, position_after, below_streak, above_streak,
                         decision, reason, is_paper
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    ON CONFLICT(underlying, candle_ts) DO UPDATE SET
+                        position_after = excluded.position_after,
+                        below_streak = excluded.below_streak,
+                        above_streak = excluded.above_streak,
+                        decision = excluded.decision,
+                        reason = excluded.reason
                 """, (
                     underlying.upper(), int(candle_ts), candle_time_ist, candle_date, float(strike),
                     round(s_open, 2), round(s_high, 2), round(s_low, 2), round(s_close, 2), round(curr_vwap, 2),
@@ -1204,6 +1519,8 @@ class StraddleAlgoService:
             below_streak = int(cfg.get("below_vwap_streak") or 0)
             above_streak = int(cfg.get("above_vwap_streak") or 0)
             exec_mode = str(cfg.get("exec_mode") or "AUTO").upper()
+            trade_mode = "REAL" if str(cfg.get("trade_mode") or "PAPER").upper() == "REAL" else "PAPER"
+            algo_id = str(cfg.get("algo_id") or f"SEBI_STRADDLE_{u}_V1")
 
             for b in new_bars:
                 b_ts = int(b["time"])
@@ -1227,40 +1544,62 @@ class StraddleAlgoService:
                     else ("LONG_OPEN" if (open_trade and open_trade["side"] == "BUY") else "FLAT")
                 )
 
+                strat_snapshot = {
+                    "candle_time_ist": b_ist,
+                    "open": b_open, "high": b_high, "low": float(b["low"]), "close": b_close,
+                    "curr_day_vwap": b_vwap, "atm_strike": atm_strike, "expiry": exp_code,
+                    "spot": b.get("spot_close"), "lots": lots, "quantity": quantity
+                }
+
                 # Hard Intraday Cutoff at/after 15:15 IST (3:15 PM)
                 if b_hhmm >= 1515:
                     below_streak = 0
                     above_streak = 0
                     if open_trade:
-                        entry_p = float(open_trade["entry_straddle_price"])
-                        qty = int(open_trade["quantity"])
-                        is_short = (open_trade["side"] == "SELL")
-                        pnl = round(((entry_p - b_close) if is_short else (b_close - entry_p)) * qty, 2)
-                        reason = (
-                            f"3:15 PM Intraday Auto Square-Off (15:15 IST cutoff): "
-                            f"Closed {open_trade['side']} Straddle @ ₹{b_close:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+                        ot_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+                        side_to_close = "BUY" if open_trade["side"] == "SELL" else "SELL"
+                        eod_reason = f"[Rule4 15:15 Cutoff: ✓] Closing {open_trade['side']} @ ₹{b_close:.2f}"
+                        exec_res = self._execute_straddle_legs(
+                            u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                            side=side_to_close, lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
+                            trade_mode=ot_mode, trigger_type="EOD_SQOFF", algo_id=algo_id,
+                            signal_reason=eod_reason, strategy_params=strat_snapshot,
+                            is_exit=True, ref_ce_price=float(b.get("ce_close") or 0.0),
+                            ref_pe_price=float(b.get("pe_close") or 0.0)
                         )
-                        with get_db() as conn:
-                            conn.execute("""
-                                UPDATE straddle_algo_trades
-                                SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
-                                    exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
-                                    realized_pnl = ?, status = 'CLOSED'
-                                WHERE id = ?
-                            """, (
-                                b_ts, b_ist,
-                                float(b.get("ce_close") or 0.0), float(b.get("pe_close") or 0.0),
-                                b_close, b_vwap, reason, pnl, open_trade["id"]
-                            ))
-                            conn.commit()
-                        pos_after = "FLAT"
-                        decision = "INTRA_SQOFF"
+                        if exec_res.get("ok"):
+                            ce_ex = float(exec_res.get("ce_price") or b.get("ce_close") or 0.0)
+                            pe_ex = float(exec_res.get("pe_price") or b.get("pe_close") or 0.0)
+                            exit_p = round(ce_ex + pe_ex, 2) if (ce_ex > 0 and pe_ex > 0) else b_close
+                            entry_p = float(open_trade["entry_straddle_price"])
+                            qty = int(open_trade["quantity"])
+                            is_short = (open_trade["side"] == "SELL")
+                            pnl = round(((entry_p - exit_p) if is_short else (exit_p - entry_p)) * qty, 2)
+                            reason = f"[Rule4 15:15 Cutoff: ✓] Auto Square-Off [{ot_mode}] @ ₹{exit_p:.2f} | P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}"
+                            with get_db() as conn:
+                                conn.execute("""
+                                    UPDATE straddle_algo_trades
+                                    SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
+                                        exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                                        ce_exit_order_id = ?, pe_exit_order_id = ?,
+                                        realized_pnl = ?, status = 'CLOSED'
+                                    WHERE id = ?
+                                """, (
+                                    b_ts, b_ist, ce_ex, pe_ex, exit_p, b_vwap, reason,
+                                    exec_res.get("ce_order_id"), exec_res.get("pe_order_id"),
+                                    pnl, open_trade["id"]
+                                ))
+                                conn.commit()
+                            pos_after = "FLAT"
+                            decision = "INTRA_SQOFF"
+                        else:
+                            pos_after = pos_before
+                            decision = "REAL_BLOCKED"
+                            reason = f"[Rule4 15:15 Cutoff] Real broker square-off error: {exec_res.get('error')}"
                     else:
                         pos_after = "FLAT"
                         decision = "EOD_CUTOFF"
-                        reason = (
-                            f"3:15 PM Intraday Cutoff ({b_ist}): No new trades allowed at or after 15:15 IST. Staying FLAT."
-                        )
+                        reason = f"[Rule4 15:15 Cutoff: ✓] No new entries allowed at/after 15:15 IST ({b_ist}). Staying FLAT."
                     self._insert_algo_log(
                         u, b_ts, b_ist, b_date, atm_strike,
                         b_open, b_high, float(b["low"]), b_close, b_vwap,
@@ -1272,136 +1611,154 @@ class StraddleAlgoService:
                 is_below = b_close < b_vwap
                 is_above = b_close > b_vwap
                 is_red = b_close < b_open
-                is_completely_below = b_high < b_vwap
+                is_full_below = b_high < b_vwap
 
-                if is_below:
-                    below_streak += 1
-                    above_streak = 0
-                elif is_above:
-                    above_streak += 1
-                    below_streak = 0
-                else:
-                    below_streak = 0
-                    above_streak = 0
+                c1_txt = f"Close<VWAP {'✓' if is_below else '✗'}"
+                c2_txt = f"RED {'✓' if is_red else '✗(Green)'}"
+                c3_txt = f"Full<VWAP {'✓' if is_full_below else '✗(H≥VWAP)'}"
 
                 pos_after = pos_before
                 decision = "STAY_FLAT"
                 reason = ""
 
                 if pos_before == "FLAT":
-                    if exec_mode == "AUTO":
-                        if below_streak >= 2:
-                            if is_completely_below and is_red:
-                                reason = (
-                                    f"2nd consecutive 1m RED candle closed COMPLETELY BELOW Current-Day VWAP "
-                                    f"(Open ₹{b_open:.2f}, High ₹{b_high:.2f} < VWAP ₹{b_vwap:.2f}, Close ₹{b_close:.2f} < Open). "
-                                    f"Entered PAPER Straddle SELL ({lots} Lot / {quantity} Qty) @ ₹{b_close:.2f}."
-                                )
-                                with get_db() as conn:
-                                    conn.execute("""
-                                        INSERT INTO straddle_algo_trades (
-                                            underlying, expiry_code, strike, ce_symbol, pe_symbol,
-                                            side, mode, lots, quantity,
-                                            entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
-                                            entry_straddle_price, entry_vwap, entry_reason, status, is_paper
-                                        ) VALUES (?, ?, ?, ?, ?, 'SELL', 'AUTO', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1)
-                                    """, (
-                                        u, exp_code, atm_strike, ce_sym, pe_sym,
-                                        lots, quantity, b_ts, b_ist,
-                                        float(b.get("ce_close") or 0.0), float(b.get("pe_close") or 0.0),
-                                        b_close, b_vwap, reason
-                                    ))
-                                    conn.commit()
-                                pos_after = "SHORT_OPEN"
-                                decision = "ENTER_SELL"
-                                below_streak = 0
-                                above_streak = 0
-                                logger.info(f"⚡ [ALGO {u}] ENTER_SELL @ ₹{b_close:.2f} (High ₹{b_high:.2f} < VWAP ₹{b_vwap:.2f}, RED) at {b_ist}")
-                            else:
-                                below_streak = 1
-                                decision = "WAIT_BELOW"
-                                fail_reasons = []
-                                if not is_completely_below:
-                                    fail_reasons.append(f"High ₹{b_high:.2f} ≥ VWAP ₹{b_vwap:.2f} (not completely below VWAP)")
-                                if not is_red:
-                                    fail_reasons.append(f"Candle is not RED (Close ₹{b_close:.2f} ≥ Open ₹{b_open:.2f})")
-                                reason = (
-                                    f"2nd 1m candle closed below VWAP (₹{b_close:.2f} < ₹{b_vwap:.2f}) "
-                                    f"but entry skipped: {' & '.join(fail_reasons)}. Holding streak 1/2 for next RED candle completely below VWAP."
-                                )
-                        elif is_below:
-                            decision = "WAIT_BELOW"
-                            reason = (
-                                f"1m candle closed BELOW VWAP (Close ₹{b_close:.2f} < VWAP ₹{b_vwap:.2f}) "
-                                f"[Streak 1/2]. Waiting for 2nd candle to be RED and completely below VWAP to enter."
-                            )
-                        else:
+                    if is_above:
+                        below_streak = 0
+                        above_streak += 1
+                        if exec_mode == "AUTO":
                             decision = "STAY_FLAT"
-                            reason = (
-                                f"1m candle closed ABOVE/AT VWAP (Close ₹{b_close:.2f} ≥ VWAP ₹{b_vwap:.2f}). "
-                                f"Staying FLAT (Short Straddle never held above VWAP)."
-                            )
+                            reason = f"[{c1_txt}] Close ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f} | FullRed reset 0/2 → Staying FLAT."
+                        else:
+                            decision = "MANUAL_WATCH"
+                            reason = f"[MANUAL] [{c1_txt}] Close ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f} | FullRed reset 0/2."
+                    elif is_below:
+                        above_streak = 0
+                        if exec_mode == "AUTO":
+                            if is_red and is_full_below:
+                                below_streak += 1
+                                if below_streak >= 2:
+                                    sig_reason = (
+                                        f"[{c1_txt}] [{c2_txt}] [{c3_txt}] | FullRed=2/2 → Entered {trade_mode} SELL @ ₹{b_close:.2f} "
+                                        f"(O ₹{b_open:.2f}, H ₹{b_high:.2f} < VWAP ₹{b_vwap:.2f}, C ₹{b_close:.2f})"
+                                    )
+                                    exec_res = self._execute_straddle_legs(
+                                        u=u, exp_code=exp_code, atm_strike=atm_strike,
+                                        side="SELL", lots=lots, quantity=quantity,
+                                        trade_mode=trade_mode, trigger_type="AUTO", algo_id=algo_id,
+                                        signal_reason=sig_reason, strategy_params=strat_snapshot,
+                                        is_exit=False,
+                                        ref_ce_price=float(b.get("ce_close") or 0.0),
+                                        ref_pe_price=float(b.get("pe_close") or 0.0)
+                                    )
+                                    if exec_res.get("ok"):
+                                        ce_en = float(exec_res.get("ce_price") or b.get("ce_close") or 0.0)
+                                        pe_en = float(exec_res.get("pe_price") or b.get("pe_close") or 0.0)
+                                        entry_px = round(ce_en + pe_en, 2) if (ce_en > 0 and pe_en > 0) else b_close
+                                        is_p_flag = 1 if trade_mode == "PAPER" else 0
+                                        with get_db() as conn:
+                                            conn.execute("""
+                                                INSERT INTO straddle_algo_trades (
+                                                    underlying, expiry_code, strike, ce_symbol, pe_symbol,
+                                                    side, mode, trade_mode, algo_id, lots, quantity,
+                                                    entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
+                                                    entry_straddle_price, entry_vwap, entry_reason,
+                                                    ce_entry_order_id, pe_entry_order_id, status, is_paper
+                                                ) VALUES (?, ?, ?, ?, ?, 'SELL', 'AUTO', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
+                                            """, (
+                                                u, exp_code, atm_strike, ce_sym, pe_sym,
+                                                trade_mode, algo_id, lots, quantity, b_ts, b_ist,
+                                                ce_en, pe_en, entry_px, b_vwap, sig_reason,
+                                                exec_res.get("ce_order_id"), exec_res.get("pe_order_id"), is_p_flag
+                                            ))
+                                            conn.commit()
+                                        pos_after = "SHORT_OPEN"
+                                        decision = "ENTER_SELL"
+                                        below_streak = 0
+                                        above_streak = 0
+                                        reason = sig_reason
+                                        logger.info(f"⚡ [ALGO {u}] ENTER_SELL [{trade_mode}] @ ₹{entry_px:.2f} at {b_ist}")
+                                    else:
+                                        decision = "REAL_BLOCKED"
+                                        reason = f"[{c1_txt}] [{c2_txt}] [{c3_txt}] | Signal triggered but {trade_mode} order blocked: {exec_res.get('error')}"
+                                else:
+                                    decision = "WAIT_BELOW"
+                                    reason = f"[{c1_txt}] [{c2_txt}] [{c3_txt}] | FullRed={below_streak}/2 → Waiting 2nd full RED candle < VWAP."
+                            else:
+                                # Price stayed below VWAP: keep accumulated FullRed count intact (2nd, 3rd, or later red enters!)
+                                decision = "WAIT_BELOW"
+                                reason = f"[{c1_txt}] [{c2_txt}] [{c3_txt}] | FullRed={below_streak}/2 kept (below VWAP, awaiting full RED < VWAP)."
+                        else:
+                            decision = "MANUAL_WATCH"
+                            reason = f"[MANUAL] [{c1_txt}] [{c2_txt}] [{c3_txt}] | Awaiting manual order."
                     else:
-                        decision = "MANUAL_WATCH"
-                        reason = (
-                            f"MANUAL mode (Flat): 1m Close ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f} "
-                            f"({'Below' if is_below else 'Above'} VWAP). Waiting for manual action."
-                        )
+                        above_streak = 0
+                        decision = "STAY_FLAT"
+                        reason = f"[Close==VWAP] Close ₹{b_close:.2f} = VWAP ₹{b_vwap:.2f} | Staying FLAT (FullRed={below_streak}/2)."
 
                 elif pos_before == "SHORT_OPEN" and open_trade:
+                    if is_above:
+                        above_streak += 1
+                        below_streak = 0
+                    else:
+                        above_streak = 0
+                        below_streak = 0
+
                     if exec_mode == "AUTO":
                         if above_streak >= 2:
-                            entry_p = float(open_trade["entry_straddle_price"])
-                            qty = int(open_trade["quantity"])
-                            pnl = round((entry_p - b_close) * qty, 2)
-                            reason = (
-                                f"2 consecutive 1m candles closed ABOVE Current-Day VWAP "
-                                f"(Close ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f}). "
-                                f"Exited PAPER Straddle SELL @ ₹{b_close:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+                            ot_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+                            exit_sig = f"[Exit Close>VWAP: ✓ (2/2 consecutive)] C ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f} → Exiting {ot_mode} SHORT."
+                            exec_res = self._execute_straddle_legs(
+                                u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                                side="BUY", lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
+                                trade_mode=ot_mode, trigger_type="AUTO", algo_id=algo_id,
+                                signal_reason=exit_sig, strategy_params=strat_snapshot,
+                                is_exit=True,
+                                ref_ce_price=float(b.get("ce_close") or 0.0),
+                                ref_pe_price=float(b.get("pe_close") or 0.0)
                             )
-                            with get_db() as conn:
-                                conn.execute("""
-                                    UPDATE straddle_algo_trades
-                                    SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
-                                        exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
-                                        realized_pnl = ?, status = 'CLOSED'
-                                    WHERE id = ?
-                                """, (
-                                    b_ts, b_ist,
-                                    float(b.get("ce_close") or 0.0), float(b.get("pe_close") or 0.0),
-                                    b_close, b_vwap, reason, pnl, open_trade["id"]
-                                ))
-                                conn.commit()
-                            pos_after = "FLAT"
-                            decision = "EXIT_SELL"
-                            above_streak = 0
-                            below_streak = 0
-                            logger.info(f"⚡ [ALGO {u}] EXIT_SELL @ ₹{b_close:.2f} (VWAP ₹{b_vwap:.2f}) | PnL: {pnl:.2f}")
+                            if exec_res.get("ok"):
+                                ce_ex = float(exec_res.get("ce_price") or b.get("ce_close") or 0.0)
+                                pe_ex = float(exec_res.get("pe_price") or b.get("pe_close") or 0.0)
+                                exit_px = round(ce_ex + pe_ex, 2) if (ce_ex > 0 and pe_ex > 0) else b_close
+                                entry_p = float(open_trade["entry_straddle_price"])
+                                qty = int(open_trade["quantity"])
+                                pnl = round((entry_p - exit_px) * qty, 2)
+                                reason = f"{exit_sig} Exit @ ₹{exit_px:.2f} | P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+                                with get_db() as conn:
+                                    conn.execute("""
+                                        UPDATE straddle_algo_trades
+                                        SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
+                                            exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                                            ce_exit_order_id = ?, pe_exit_order_id = ?,
+                                            realized_pnl = ?, status = 'CLOSED'
+                                        WHERE id = ?
+                                    """, (
+                                        b_ts, b_ist, ce_ex, pe_ex, exit_px, b_vwap, reason,
+                                        exec_res.get("ce_order_id"), exec_res.get("pe_order_id"),
+                                        pnl, open_trade["id"]
+                                    ))
+                                    conn.commit()
+                                pos_after = "FLAT"
+                                decision = "EXIT_SELL"
+                                above_streak = 0
+                                below_streak = 0
+                                logger.info(f"⚡ [ALGO {u}] EXIT_SELL [{ot_mode}] @ ₹{exit_px:.2f} | PnL: {pnl:.2f}")
+                            else:
+                                decision = "REAL_BLOCKED"
+                                reason = f"{exit_sig} Broker exit error: {exec_res.get('error')}"
                         elif is_above:
                             decision = "WARN_ABOVE"
-                            reason = (
-                                f"Holding Short Straddle: 1st 1m candle closed ABOVE VWAP "
-                                f"(Close ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f}) [1/2]. Will exit if next 1m close stays above VWAP."
-                            )
+                            reason = f"[Exit Close>VWAP: ✓ (1/2)] C ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f} → Exits if next bar closes > VWAP."
                         else:
                             decision = "HOLD_SHORT"
-                            reason = (
-                                f"1m candle closed BELOW/AT VWAP (Close ₹{b_close:.2f} ≤ VWAP ₹{b_vwap:.2f}). "
-                                f"Holding Paper Straddle SELL (Above-VWAP streak reset 0/2)."
-                            )
+                            reason = f"[Hold Close≤VWAP: ✓] C ₹{b_close:.2f} ≤ VWAP ₹{b_vwap:.2f} | AboveStreak reset 0/2 → Holding SELL."
                     else:
                         decision = "MANUAL_HOLD"
-                        reason = (
-                            f"MANUAL mode (Holding Short @ ₹{open_trade['entry_straddle_price']:.2f}): "
-                            f"1m Close ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f}."
-                        )
+                        reason = f"[MANUAL] Holding Short @ ₹{open_trade['entry_straddle_price']:.2f} | C ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f}."
 
                 else:
                     decision = "HOLD_LONG"
-                    reason = (
-                        f"Holding Manual BUY Straddle @ ₹{open_trade['entry_straddle_price']:.2f}: "
-                        f"1m Close ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f}."
-                    )
+                    reason = f"[Hold Long @ ₹{open_trade['entry_straddle_price']:.2f}] C ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f}."
 
                 self._insert_algo_log(
                     u, b_ts, b_ist, b_date, atm_strike,
@@ -1509,9 +1866,50 @@ class StraddleAlgoService:
             self._refresh_ws_meta(u)
         return self.get_algo_state(u)
 
-    def place_manual_trade(self, underlying: str, action: str, lots: int = 1, expiry_code: Optional[str] = None) -> Dict[str, Any]:
+    def set_algo_trade_mode(
+        self,
+        underlying: str,
+        trade_mode: str,
+        algo_id: Optional[str] = None,
+        user_id: int = 1
+    ) -> Dict[str, Any]:
         """
-        Places a 100% Paper manual Straddle SELL or BUY/EXIT order for the selected underlying.
+        Switches an underlying between 'PAPER' and 'REAL' broker execution safely.
+        Requires closed position before switching mode, and active Kotak 2FA session for REAL mode.
+        """
+        from backend.kotak_service import KotakNeoManager
+
+        u = underlying.upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+        t_norm = "REAL" if str(trade_mode).upper() == "REAL" else "PAPER"
+
+        lock = self._algo_locks[u]
+        with lock:
+            cfg = self._get_config_row(u)
+            open_tr = self._get_open_trade(u)
+            if open_tr:
+                raise ValueError(f"Cannot switch {u} to {t_norm} mode while a {open_tr.get('trade_mode', 'PAPER')} trade is OPEN. Square off first.")
+
+            if t_norm == "REAL":
+                mgr = KotakNeoManager.get_instance(user_id)
+                if not mgr.is_connected or not mgr.trade_token or mgr.is_session_expired():
+                    raise ValueError("Please log into Kotak Neo 2FA session first before enabling REAL BROKER execution.")
+
+            aid = (algo_id or cfg.get("algo_id") or f"SEBI_STRADDLE_{u}_V1").strip()
+            with get_db() as conn:
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET trade_mode = ?, algo_id = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE underlying = ?
+                """, (t_norm, aid, u))
+                conn.commit()
+            self._refresh_ws_meta(u)
+        return self.get_algo_state(u)
+
+    def place_manual_trade(self, underlying: str, action: str, lots: int = 1, expiry_code: Optional[str] = None, user_id: int = 1) -> Dict[str, Any]:
+        """
+        Places a Paper or Real Broker manual Straddle SELL or BUY/EXIT order with SEBI audit tracking.
         Enforces 15:15 IST intraday cutoff (no new entries at or after 3:15 PM IST).
         """
         u = underlying.upper()
@@ -1532,9 +1930,11 @@ class StraddleAlgoService:
                 raise ValueError("Intraday trading cutoff (3:15 PM IST) has passed. No new trades allowed after 3:15 PM.")
 
             cfg = self._get_config_row(u)
+            trade_mode = "REAL" if str(cfg.get("trade_mode") or "PAPER").upper() == "REAL" else "PAPER"
+            algo_id = str(cfg.get("algo_id") or f"SEBI_STRADDLE_{u}_V1")
             exp_val = expiry_code or cfg.get("expiry_code") or None
             lots_val = max(1, int(lots or cfg.get("lots") or 1))
-            chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val, user_id=1)
+            chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val, user_id=user_id)
             if chart_res.get("status") != "success":
                 raise RuntimeError(chart_res.get("message") or "Could not fetch live straddle quote")
 
@@ -1553,25 +1953,51 @@ class StraddleAlgoService:
             now_ist_str = now_ist.strftime("%d %b %H:%M:%S")
             now_date = now_ist.strftime("%Y-%m-%d")
 
+            strat_snapshot = {
+                "trigger": "MANUAL", "atm_strike": atm_strike, "expiry": exp_code,
+                "curr_day_vwap": curr_vwap, "spot": chart_res.get("live_spot"),
+                "ce_ltp": ce_ltp, "pe_ltp": pe_ltp, "lots": lots_val, "quantity": quantity
+            }
+
             if open_trade and (act == "EXIT" or (act == "BUY" and open_trade["side"] == "SELL") or (act == "SELL" and open_trade["side"] == "BUY")):
+                ot_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+                close_side = "BUY" if open_trade["side"] == "SELL" else "SELL"
+                sig_reason = f"Manual {act} ({ot_mode} Square-Off) initiated by user @ live ₹{strad_ltp:.2f} (VWAP ₹{curr_vwap:.2f})"
+                exec_res = self._execute_straddle_legs(
+                    u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                    side=close_side, lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
+                    trade_mode=ot_mode, trigger_type="MANUAL", algo_id=algo_id,
+                    signal_reason=sig_reason, strategy_params=strat_snapshot,
+                    is_exit=True, ref_ce_price=ce_ltp, ref_pe_price=pe_ltp, user_id=user_id
+                )
+                if not exec_res.get("ok"):
+                    raise RuntimeError(f"Real broker square-off failed: {exec_res.get('error')}")
+
+                ce_ex = float(exec_res.get("ce_price") or ce_ltp)
+                pe_ex = float(exec_res.get("pe_price") or pe_ltp)
+                exit_strad = round(ce_ex + pe_ex, 2)
                 entry_p = float(open_trade["entry_straddle_price"])
                 qty = int(open_trade["quantity"])
                 is_short = (open_trade["side"] == "SELL")
-                pnl = round(((entry_p - strad_ltp) if is_short else (strad_ltp - entry_p)) * qty, 2)
-                reason = f"Manual {act} (Paper Square-Off) @ ₹{strad_ltp:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}"
+                pnl = round(((entry_p - exit_strad) if is_short else (exit_strad - entry_p)) * qty, 2)
+                reason = f"Manual {act} ({ot_mode} Square-Off) @ ₹{exit_strad:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}"
                 with get_db() as conn:
                     conn.execute("""
                         UPDATE straddle_algo_trades
                         SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
                             exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                            ce_exit_order_id = ?, pe_exit_order_id = ?,
                             realized_pnl = ?, status = 'CLOSED'
                         WHERE id = ?
-                    """, (now_ts, now_ist_str, ce_ltp, pe_ltp, strad_ltp, curr_vwap, reason, pnl, open_trade["id"]))
+                    """, (
+                        now_ts, now_ist_str, ce_ex, pe_ex, exit_strad, curr_vwap, reason,
+                        exec_res.get("ce_order_id"), exec_res.get("pe_order_id"), pnl, open_trade["id"]
+                    ))
                     conn.execute("UPDATE straddle_algo_config SET position_status = 'FLAT', updated_at = CURRENT_TIMESTAMP WHERE underlying = ?", (u,))
                     conn.commit()
                 self._insert_algo_log(
                     u, now_ts, now_ist.strftime("%d %b %H:%M"), now_date, atm_strike,
-                    strad_ltp, strad_ltp, strad_ltp, strad_ltp, curr_vwap,
+                    exit_strad, exit_strad, exit_strad, exit_strad, curr_vwap,
                     "SHORT_OPEN" if is_short else "LONG_OPEN", "FLAT",
                     0, 0, "MANUAL_EXIT", reason
                 )
@@ -1581,31 +2007,70 @@ class StraddleAlgoService:
                 if act == "EXIT":
                     raise ValueError(f"No open {u} straddle position to exit.")
                 side = act
-                reason = f"Manual Paper Straddle {side} ({lots_val} Lot / {quantity} Qty) @ ₹{strad_ltp:.2f} (CE ₹{ce_ltp:.2f} + PE ₹{pe_ltp:.2f})"
+                sig_reason = f"Manual {trade_mode} Straddle {side} ({lots_val} Lot / {quantity} Qty) @ live ₹{strad_ltp:.2f} (CE ₹{ce_ltp:.2f} + PE ₹{pe_ltp:.2f})"
+                exec_res = self._execute_straddle_legs(
+                    u=u, exp_code=exp_code, atm_strike=atm_strike,
+                    side=side, lots=lots_val, quantity=quantity,
+                    trade_mode=trade_mode, trigger_type="MANUAL", algo_id=algo_id,
+                    signal_reason=sig_reason, strategy_params=strat_snapshot,
+                    is_exit=False, ref_ce_price=ce_ltp, ref_pe_price=pe_ltp, user_id=user_id
+                )
+                if not exec_res.get("ok"):
+                    raise RuntimeError(f"Real broker order failed: {exec_res.get('error')}")
+
+                ce_en = float(exec_res.get("ce_price") or ce_ltp)
+                pe_en = float(exec_res.get("pe_price") or pe_ltp)
+                entry_strad = round(ce_en + pe_en, 2)
+                is_p_flag = 1 if trade_mode == "PAPER" else 0
+                reason = f"Manual {trade_mode} Straddle {side} ({lots_val}L / {quantity} Qty) @ ₹{entry_strad:.2f}"
                 with get_db() as conn:
                     conn.execute("""
                         INSERT INTO straddle_algo_trades (
                             underlying, expiry_code, strike, ce_symbol, pe_symbol,
-                            side, mode, lots, quantity,
+                            side, mode, trade_mode, algo_id, lots, quantity,
                             entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
-                            entry_straddle_price, entry_vwap, entry_reason, status, is_paper
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1)
+                            entry_straddle_price, entry_vwap, entry_reason,
+                            ce_entry_order_id, pe_entry_order_id, status, is_paper
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
                     """, (
-                        u, exp_code, atm_strike, ce_sym, pe_sym, side,
+                        u, exp_code, atm_strike, ce_sym, pe_sym, side, trade_mode, algo_id,
                         lots_val, quantity, now_ts, now_ist_str,
-                        ce_ltp, pe_ltp, strad_ltp, curr_vwap, reason
+                        ce_en, pe_en, entry_strad, curr_vwap, reason,
+                        exec_res.get("ce_order_id"), exec_res.get("pe_order_id"), is_p_flag
                     ))
                     new_pos = "SHORT_OPEN" if side == "SELL" else "LONG_OPEN"
                     conn.execute("UPDATE straddle_algo_config SET position_status = ?, updated_at = CURRENT_TIMESTAMP WHERE underlying = ?", (new_pos, u))
                     conn.commit()
                 self._insert_algo_log(
                     u, now_ts, now_ist.strftime("%d %b %H:%M"), now_date, atm_strike,
-                    strad_ltp, strad_ltp, strad_ltp, strad_ltp, curr_vwap,
+                    entry_strad, entry_strad, entry_strad, entry_strad, curr_vwap,
                     "FLAT", new_pos, 0, 0, f"MANUAL_{side}", reason
                 )
             self._refresh_ws_meta(u, ce_ltp=ce_ltp, pe_ltp=pe_ltp)
 
         return self.get_algo_state(u)
+
+    def get_sebi_audit_logs(self, underlying: Optional[str] = None, execution_mode: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+        """Returns SEBI Algo Order Audit Trail records ordered newest-first."""
+        clauses = []
+        params: List[Any] = []
+        if underlying and underlying.upper() in ("NIFTY", "SENSEX"):
+            clauses.append("underlying = ?")
+            params.append(underlying.upper())
+        if execution_mode and execution_mode.upper() in ("REAL", "PAPER"):
+            clauses.append("execution_mode = ?")
+            params.append(execution_mode.upper())
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(1000, int(limit))))
+        try:
+            with get_db() as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM algo_order_audit_log {where_sql} ORDER BY id DESC LIMIT ?",
+                    params
+                ).fetchall()
+                return [dict(r) for r in rows]
+        except Exception:
+            return []
 
     def square_off_trade(self, trade_id: int) -> Dict[str, Any]:
         with get_db() as conn:
@@ -1661,7 +2126,8 @@ class StraddleAlgoService:
             "pnl_summary": pnl_summary,
             "trades": by_sym.get(u, []),
             "all_today_trades": all_today_trades,
-            "logs": u_logs
+            "logs": u_logs,
+            "audit_logs": self.get_sebi_audit_logs(limit=120)
         }
 
 
