@@ -23,6 +23,8 @@ class StraddleAlgoService:
         self.is_running = False
         # Pure in-memory live 1m broker candles: {(underlying, expiry_code, strike): {candle_ts: bar_dict}}
         self._mem_candles: Dict[Tuple[str, str, float], Dict[int, Dict[str, Any]]] = {}
+        # Cache timestamps of last Kotak historical 1m pull per (underlying, expiry_code, strike)
+        self._hist_sync_meta: Dict[Tuple[str, str, float], float] = {}
         # Short in-memory index/option quote cache to avoid duplicate broker hits on UI switches
         self._index_quote_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._opt_quote_cache: Dict[Tuple[str, str, float], Tuple[float, Dict[str, Any]]] = {}
@@ -38,6 +40,7 @@ class StraddleAlgoService:
         # Latest live WebSocket snapshot payload per underlying (+ COMBINED summary)
         self._live_ws_snapshot: Dict[str, Dict[str, Any]] = {}
         self._last_eval_wall: float = 0.0
+        self._last_hist_sync_wall: float = 0.0
         # Ensure zero stale option candles remain stored on disk
         self._purge_stored_option_candles()
 
@@ -115,9 +118,142 @@ class StraddleAlgoService:
             "open_915": float(open_val or spot_val or 0.0),
             "prev_close": float(prev_val or 0.0)
         }
+        if res["open_915"] <= 0 and (mgr.is_connected or mgr.consumer_key):
+            try:
+                now_ist = datetime.now(IST)
+                from_d = (now_ist - timedelta(days=7)).strftime("%Y-%m-%d")
+                to_d = now_ist.strftime("%Y-%m-%d")
+                idx_rows = mgr.get_historical_candles(seg, sym_key, interval="1min", from_date=from_d, to_date=to_d)
+                if idx_rows:
+                    by_date: Dict[str, List[List[Any]]] = {}
+                    for r in idx_rows:
+                        dt_r = datetime.fromisoformat(str(r[0])).astimezone(IST)
+                        if 915 <= (dt_r.hour * 100 + dt_r.minute) <= 1529:
+                            by_date.setdefault(dt_r.strftime("%Y-%m-%d"), []).append(r)
+                    if by_date:
+                        latest_d = sorted(by_date.keys())[-1]
+                        d_bars = by_date[latest_d]
+                        res["open_915"] = float(d_bars[0][1])
+                        res["spot"] = float(d_bars[-1][4])
+            except Exception as e:
+                logger.warning(f"Fallback index history error for {u}: {e}")
+
         if res["spot"] > 0 or res["open_915"] > 0:
             self._index_quote_cache[u] = (now_t, res)
         return res
+
+    def _sync_kotak_historical_straddle(
+        self,
+        u: str,
+        exp_code: str,
+        atm_strike: float,
+        ce_inst,
+        pe_inst,
+        latest_spot: float = 0.0,
+        user_id: int = 1,
+        force_refresh: bool = False
+    ):
+        """
+        Fetches official 1-minute CE & PE historical candles from Kotak Neo
+        (`market-data/1.0/historical/details`) for up to the last 2 working trading days
+        and stores them strictly in RAM (`self._mem_candles`), refreshing every 1 minute
+        during market hours (or 5 mins off-market). Zero SQLite option candle storage.
+        """
+        from backend.kotak_service import KotakNeoManager
+
+        key = (u, exp_code, float(atm_strike))
+        now_t = time.time()
+        now_ist = datetime.now(IST)
+        hhmm = now_ist.hour * 100 + now_ist.minute
+        is_mkt = (now_ist.weekday() < 5) and (915 <= hhmm <= 1529)
+        ttl = 55.0 if is_mkt else 300.0
+
+        last_sync = self._hist_sync_meta.get(key, 0.0)
+        series = self._mem_candles.get(key, {})
+        # If we already synced recently AND have multi-bar history in RAM, skip refetch
+        if not force_refresh and (now_t - last_sync) < ttl and len(series) > 5:
+            return
+
+        mgr = KotakNeoManager.get_instance(user_id)
+        if not mgr.consumer_key and not (mgr.is_connected and mgr.trade_token):
+            return
+
+        from_d = (now_ist - timedelta(days=7)).strftime("%Y-%m-%d")
+        to_d = now_ist.strftime("%Y-%m-%d")
+
+        ce_rows = mgr.get_historical_candles(ce_inst.exchange_segment, ce_inst.token, interval="1min", from_date=from_d, to_date=to_d)
+        pe_rows = mgr.get_historical_candles(pe_inst.exchange_segment, pe_inst.token, interval="1min", from_date=from_d, to_date=to_d)
+        if not ce_rows or not pe_rows:
+            return
+
+        ce_map: Dict[int, Tuple[datetime, List[Any]]] = {}
+        for r in ce_rows:
+            try:
+                dt_r = datetime.fromisoformat(str(r[0])).astimezone(IST)
+                if 915 <= (dt_r.hour * 100 + dt_r.minute) <= 1529:
+                    ts = int(dt_r.replace(second=0, microsecond=0).timestamp())
+                    ce_map[ts] = (dt_r, r)
+            except Exception:
+                continue
+
+        matched: Dict[int, Dict[str, Any]] = {}
+        dates_set = set()
+        now_min_ts = int(now_ist.replace(second=0, microsecond=0).timestamp())
+
+        for pr in pe_rows:
+            try:
+                dt_p = datetime.fromisoformat(str(pr[0])).astimezone(IST)
+                if not (915 <= (dt_p.hour * 100 + dt_p.minute) <= 1529):
+                    continue
+                ts = int(dt_p.replace(second=0, microsecond=0).timestamp())
+                if ts not in ce_map:
+                    continue
+                _, cr = ce_map[ts]
+                ce_o, ce_h, ce_l, ce_c = float(cr[1]), float(cr[2]), float(cr[3]), float(cr[4])
+                pe_o, pe_h, pe_l, pe_c = float(pr[1]), float(pr[2]), float(pr[3]), float(pr[4])
+                ce_v = max(0, int(float(cr[5] or 0)))
+                pe_v = max(0, int(float(pr[5] or 0)))
+
+                o = round(ce_o + pe_o, 2)
+                c = round(ce_c + pe_c, 2)
+                # TradingView synthetic spread high/low bounds (ce_h+pe_l, ce_l+pe_h)
+                h = round(max(o, c, ce_h + pe_l, ce_l + pe_h), 2)
+                l = round(min(o, c, ce_h + pe_l, ce_l + pe_h), 2)
+                d_str = dt_p.strftime("%Y-%m-%d")
+                dates_set.add(d_str)
+
+                matched[ts] = {
+                    "underlying": u,
+                    "expiry_code": exp_code,
+                    "strike": float(atm_strike),
+                    "candle_ts": ts,
+                    "candle_date": d_str,
+                    "ce_open": ce_o, "ce_high": ce_h, "ce_low": ce_l, "ce_close": ce_c, "ce_vol": max(1, ce_v),
+                    "pe_open": pe_o, "pe_high": pe_h, "pe_low": pe_l, "pe_close": pe_c, "pe_vol": max(1, pe_v),
+                    "straddle_open": o, "straddle_high": h, "straddle_low": l, "straddle_close": c,
+                    "straddle_vol": max(2, ce_v + pe_v),
+                    "spot_open": latest_spot,
+                    "spot_close": latest_spot,
+                    "source": "KOTAK_HISTORICAL"
+                }
+            except Exception:
+                continue
+
+        if not matched:
+            return
+
+        # Keep only the latest 2 working trading days (e.g. Friday + Monday on Mondays, Prev Working Day + Today otherwise)
+        keep_dates = set(sorted(dates_set)[-2:])
+        existing = self._mem_candles.get(key, {})
+        active_live_bar = existing.get(now_min_ts) if is_mkt else None
+
+        new_series = {ts: bar for ts, bar in matched.items() if bar["candle_date"] in keep_dates}
+        # Preserve the exact simultaneous tick-by-tick active 1m candle in progress during market hours
+        if active_live_bar and now_min_ts in existing:
+            new_series[now_min_ts] = existing[now_min_ts]
+
+        self._mem_candles[key] = new_series
+        self._hist_sync_meta[key] = now_t
 
     def _get_live_batch_option_quotes(self, user_id: int, ce_inst, pe_inst, cache_key: Optional[Tuple[str, str, float]] = None) -> Dict[str, Dict[str, Any]]:
         from backend.kotak_service import KotakNeoManager
@@ -596,6 +732,15 @@ class StraddleAlgoService:
                                 if cur_bar:
                                     await asyncio.to_thread(self._refresh_ws_meta, u, dict(cur_bar), ce_ltp, pe_ltp)
 
+                            # Fetch updated 1-minute historical bars from Kotak every 60s
+                            if (time.time() - self._last_hist_sync_wall) >= 60.0:
+                                self._last_hist_sync_wall = time.time()
+                                for u, (exp_code, atm_strike, ce_inst, pe_inst, spot_live) in resolved_meta.items():
+                                    await asyncio.to_thread(
+                                        self._sync_kotak_historical_straddle,
+                                        u, exp_code, atm_strike, ce_inst, pe_inst, spot_live, 1, True
+                                    )
+
                 # Evaluate independent NIFTY & SENSEX 1m Straddle Algos + 15:15 cutoff periodically (every 3s)
                 if (time.time() - self._last_eval_wall) >= 3.0:
                     self._last_eval_wall = time.time()
@@ -669,8 +814,13 @@ class StraddleAlgoService:
         if not ce_inst or not pe_inst:
             return {"status": "error", "message": f"Could not resolve {u} {int(atm_strike)} CE/PE for {exp_code}", "candles": []}
 
-        # 3. Fetch live batch option quotes from Kotak Neo
+        # 3. Sync 2-day 1m historical CE+PE candles from Kotak Neo in RAM (cached 55s market / 300s off-market)
         key = (u, exp_code, float(atm_strike))
+        self._sync_kotak_historical_straddle(
+            u, exp_code, atm_strike, ce_inst, pe_inst, latest_spot=latest_spot, user_id=user_id
+        )
+
+        # 4. Fetch live batch option quotes from Kotak Neo for current tick & ATP
         quotes = self._get_live_batch_option_quotes(user_id, ce_inst, pe_inst, cache_key=key)
         ce_q = quotes.get(str(ce_inst.token)) or quotes.get(ce_inst.trading_symbol) or {}
         pe_q = quotes.get(str(pe_inst.token)) or quotes.get(pe_inst.trading_symbol) or {}

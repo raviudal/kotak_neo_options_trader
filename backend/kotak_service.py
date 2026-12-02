@@ -1,7 +1,9 @@
 import os
 import json
 import logging
+import threading
 import time
+import urllib.parse
 import requests
 import pyotp
 from datetime import datetime, date
@@ -11,6 +13,11 @@ from backend.database import get_db
 from backend.config import KOTAK_CONSUMER_KEY, KOTAK_MOBILE_NUMBER, KOTAK_UCC
 
 logger = logging.getLogger("kotak_service")
+
+# Module-level rate limiter for Kotak historical details endpoint (~1 req/sec safe ceiling)
+_history_rate_lock = threading.Lock()
+_history_last_call = 0.0
+HISTORY_MIN_INTERVAL = 1.05
 
 # Optional environment pre-fills (empty by default for open source security)
 DEFAULT_CONSUMER_KEY = KOTAK_CONSUMER_KEY
@@ -789,6 +796,72 @@ class KotakNeoManager:
                     logger.debug(f"Error in batch quotes request: {e}")
 
         return results
+
+    def get_historical_candles(
+        self,
+        exchange_segment: str,
+        token: str,
+        interval: str = "1min",
+        from_date: str = "",
+        to_date: str = "",
+    ) -> List[List[Any]]:
+        """
+        Fetches official OHLCV historical candles from Kotak Neo v2:
+        GET {base_url}market-data/1.0/historical/details?neosymbol={seg}|{token}&fromdate=...&todate=...&interval=1min
+        Supported segments: nse_cm, nse_fo, bse_cm, bse_fo.
+        Returns positional candle rows: [iso_timestamp, open, high, low, close, volume].
+        """
+        if not self.consumer_key and not (self.is_connected and self.trade_token):
+            return []
+        seg = (exchange_segment or "").strip()
+        tok = str(token or "").strip()
+        if seg not in {"nse_cm", "nse_fo", "bse_cm", "bse_fo"} or not tok:
+            return []
+
+        global _history_last_call
+        neosymbol = f"{seg}|{tok}"
+        params = {
+            "neosymbol": neosymbol,
+            "fromdate": from_date,
+            "todate": to_date,
+            "interval": interval,
+        }
+        url = f"{self.base_url}market-data/1.0/historical/details?{urllib.parse.urlencode(params, safe='|')}"
+        headers = self.get_auth_headers(is_quote=True)
+
+        for attempt in range(4):
+            with _history_rate_lock:
+                now_t = time.time()
+                wait_s = max(0.0, _history_last_call + HISTORY_MIN_INTERVAL - now_t)
+                _history_last_call = now_t + wait_s
+            if wait_s > 0:
+                time.sleep(wait_s)
+
+            try:
+                r = self.http_session.get(url, headers=headers, timeout=20)
+                if r.status_code == 429:
+                    time.sleep(1.0 * (2 ** attempt))
+                    continue
+
+                payload = r.json() if r.text else {}
+                if not isinstance(payload, dict):
+                    return []
+
+                fault = payload.get("fault") or {}
+                msg = str(fault.get("message") or payload.get("emsg") or "").lower()
+                if any(m in msg for m in ("no data found", "data not available", "no data is available", "market has not yet opened")):
+                    return []
+
+                if r.status_code != 200 or str(payload.get("status", "")).lower() != "success":
+                    logger.warning(f"Kotak historical error ({neosymbol}) HTTP {r.status_code}: {r.text[:200]}")
+                    return []
+
+                return (payload.get("data") or {}).get("candles") or []
+            except Exception as e:
+                logger.warning(f"Kotak historical request error ({neosymbol}): {e}")
+                if attempt == 3:
+                    return []
+        return []
 
     def get_order_book(self) -> List[Dict[str, Any]]:
         """Fetches live order book from Kotak Neo API"""

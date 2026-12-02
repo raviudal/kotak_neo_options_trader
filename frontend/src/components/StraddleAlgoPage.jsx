@@ -100,6 +100,7 @@ export default function StraddleAlgoPage({
   const lastWsSigRef = useRef('');
   const lastRolloverBucketRef = useRef(0);
   const liveTickCandleRef = useRef(null);
+  const reqSeqRef = useRef(0);
   const [liveTickCandle, setLiveTickCandle] = useState(null);
 
   // 1. Load expiries whenever underlying switches
@@ -122,6 +123,7 @@ export default function StraddleAlgoPage({
 
   // 2. Fetch Straddle chart data + Algo state together
   const loadStraddleData = async (isBackground = false) => {
+    const reqSeq = ++reqSeqRef.current;
     if (!isBackground) {
       setLoading(true);
     } else {
@@ -133,6 +135,7 @@ export default function StraddleAlgoPage({
         api.getStraddleAlgoChart(underlying, timeframe, selectedExpiry),
         api.getStraddleAlgoState(underlying)
       ]);
+      if (reqSeq !== reqSeqRef.current) return;
       if (cRes && cRes.status === 'success' && Array.isArray(cRes.candles)) {
         setChartData(cRes);
         setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour12: true }));
@@ -147,10 +150,12 @@ export default function StraddleAlgoPage({
         }
       }
     } catch (e) {
-      if (!isBackground) setError(e.message || 'Failed to fetch straddle data.');
+      if (reqSeq === reqSeqRef.current && !isBackground) setError(e.message || 'Failed to fetch straddle data.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (reqSeq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
@@ -159,6 +164,7 @@ export default function StraddleAlgoPage({
     lastCandleBucketRef.current = null;
     lastRolloverBucketRef.current = 0;
     liveTickCandleRef.current = null;
+    setHoveredBar(null);
     setLiveTickCandle(null);
     loadStraddleData(false);
   }, [underlying, timeframe, selectedExpiry]);
@@ -205,6 +211,8 @@ export default function StraddleAlgoPage({
     // 3. Real-time chart series .update() directly from WebSocket live_bar
     const liveBar = wsObj.live_bar;
     if (!liveBar || !candleSeriesRef.current || !lastCandleBucketRef.current) return;
+    if (chartData && chartData.underlying !== underlying) return;
+    if (wsObj.underlying && wsObj.underlying !== underlying) return;
 
     // Compute exact IST 09:15-aligned bucket timestamp for active chart timeframe
     const istSec = liveBar.time + 19800;
@@ -250,7 +258,7 @@ export default function StraddleAlgoPage({
 
     if (updatedCandle && updatedCandle.time >= prevLast.time) {
       lastCandleBucketRef.current = updatedCandle;
-      liveTickCandleRef.current = updatedCandle;
+      liveTickCandleRef.current = { underlying, candle: updatedCandle };
       barLookupRef.current[updatedCandle.time] = updatedCandle;
       setLiveTickCandle(updatedCandle);
       setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour12: true }));
@@ -402,10 +410,11 @@ export default function StraddleAlgoPage({
 
   // 4. Push updated candles & VWAPs into Lightweight Charts (preserve newer live WS bar)
   useEffect(() => {
-    if (!chartData || !Array.isArray(chartData.candles) || !candleSeriesRef.current) return;
+    if (!chartData || chartData.underlying !== underlying || !Array.isArray(chartData.candles) || !candleSeriesRef.current) return;
 
     const candles = chartData.candles.map((c) => ({ ...c }));
-    const liveCur = liveTickCandleRef.current;
+    const liveWrap = liveTickCandleRef.current;
+    const liveCur = liveWrap?.underlying === chartData.underlying ? liveWrap.candle : null;
     if (candles.length > 0 && liveCur) {
       const last = candles[candles.length - 1];
       if (liveCur.time === last.time) {
@@ -971,7 +980,7 @@ export default function StraddleAlgoPage({
               <div className="flex items-center gap-1.5">
                 <Info className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                 <span>
-                  100% Live Kotak Feed (In-Memory • No DB candle storage) • VWAP: <strong className="font-mono text-slate-700">(O+C)/2</strong> • Intraday Auto SqOff: <strong>3:15 PM IST</strong>.
+                  Kotak Official Historical + Live 1m Feed (No DB candle storage) • VWAP: <strong className="font-mono text-slate-700">(O+C)/2</strong> • Auto SqOff: <strong>3:15 PM IST</strong>.
                 </span>
               </div>
               <div className="font-mono text-[10px] text-slate-400">
