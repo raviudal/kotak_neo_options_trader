@@ -724,6 +724,56 @@ def get_straddle_algo_chart(
         user_id=user["id"]
     )
 
+class StraddleAlgoActionRequest(BaseModel):
+    underlying: str = "NIFTY"
+    lots: Optional[int] = 1
+    expiry_code: Optional[str] = None
+    exec_mode: Optional[str] = None
+    action: Optional[str] = None
+
+@app.get("/api/algo/straddle/state")
+def get_straddle_algo_state(underlying: str = Query("NIFTY"), user: dict = Depends(get_current_user)):
+    """Returns independent state, paper trades, P&L summary, and 1m candle decision logs for NIFTY & SENSEX"""
+    from backend.straddle_algo import straddle_algo_service
+    return straddle_algo_service.get_algo_state(underlying=underlying)
+
+@app.post("/api/algo/straddle/start")
+def start_straddle_algo(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    from backend.straddle_algo import straddle_algo_service
+    return straddle_algo_service.start_algo(req.underlying, req.lots or 1, req.expiry_code)
+
+@app.post("/api/algo/straddle/stop")
+def stop_straddle_algo(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    from backend.straddle_algo import straddle_algo_service
+    return straddle_algo_service.stop_algo(req.underlying)
+
+@app.post("/api/algo/straddle/mode")
+def set_straddle_algo_mode(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    from backend.straddle_algo import straddle_algo_service
+    return straddle_algo_service.set_algo_mode(req.underlying, req.exec_mode or "AUTO", req.lots)
+
+@app.post("/api/algo/straddle/manual-order")
+def place_straddle_manual_order(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    """Places a 100% Paper Trade (SELL / BUY / EXIT) when in Manual mode"""
+    from backend.straddle_algo import straddle_algo_service
+    try:
+        return straddle_algo_service.place_manual_trade(req.underlying, req.action or "SELL", req.lots or 1, req.expiry_code)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Manual paper order failed: {e}")
+
+@app.post("/api/algo/straddle/trades/{trade_id}/close")
+def close_straddle_algo_trade(trade_id: int, user: dict = Depends(get_current_user)):
+    """Squares off an open Straddle Algo paper trade"""
+    from backend.straddle_algo import straddle_algo_service
+    try:
+        return straddle_algo_service.square_off_trade(trade_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Square-off failed: {e}")
+
 @app.get("/api/market/option-quote")
 def get_single_option_quote(
     underlying: str = Query("NIFTY"),

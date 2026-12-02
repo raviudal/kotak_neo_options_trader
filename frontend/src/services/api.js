@@ -99,6 +99,12 @@ export const api = {
   getOptionChain: (expiry, underlying = "NIFTY", count = 10) => apiRequest(`/api/market/chain?underlying=${encodeURIComponent(underlying)}&count=${count}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
   getOptionQuote: (underlying, expiry, strike, option_type) => apiRequest(`/api/market/option-quote?underlying=${encodeURIComponent(underlying)}&strike=${encodeURIComponent(strike)}&option_type=${encodeURIComponent(option_type)}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
   getStraddleAlgoChart: (underlying = "NIFTY", tf = 1, expiry = "") => apiRequest(`/api/algo/straddle/chart?underlying=${encodeURIComponent(underlying)}&tf=${encodeURIComponent(tf)}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
+  getStraddleAlgoState: (underlying = "NIFTY") => apiRequest(`/api/algo/straddle/state?underlying=${encodeURIComponent(underlying)}`),
+  startStraddleAlgo: (payload) => apiRequest("/api/algo/straddle/start", { method: "POST", body: JSON.stringify(payload) }),
+  stopStraddleAlgo: (payload) => apiRequest("/api/algo/straddle/stop", { method: "POST", body: JSON.stringify(payload) }),
+  setStraddleAlgoMode: (payload) => apiRequest("/api/algo/straddle/mode", { method: "POST", body: JSON.stringify(payload) }),
+  placeStraddleManualOrder: (payload) => apiRequest("/api/algo/straddle/manual-order", { method: "POST", body: JSON.stringify(payload) }),
+  closeStraddleAlgoTrade: (tradeId) => apiRequest(`/api/algo/straddle/trades/${tradeId}/close`, { method: "POST" }),
   refreshMaster: () => apiRequest("/api/market/refresh-master", { method: "POST" }),
 
   // System & Server Health

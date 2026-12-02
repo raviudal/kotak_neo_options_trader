@@ -174,6 +174,92 @@ def init_db():
         ON straddle_candles (underlying, expiry_code, strike, candle_date, candle_ts);
         """)
 
+        # 8. Straddle Algo Engine Config (Independent state per NIFTY and SENSEX)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_algo_config (
+            underlying TEXT PRIMARY KEY,
+            is_running INTEGER DEFAULT 0,
+            exec_mode TEXT DEFAULT 'AUTO',
+            lots INTEGER DEFAULT 1,
+            expiry_code TEXT DEFAULT '',
+            position_status TEXT DEFAULT 'FLAT',
+            below_vwap_streak INTEGER DEFAULT 0,
+            above_vwap_streak INTEGER DEFAULT 0,
+            last_eval_candle_ts INTEGER DEFAULT 0,
+            started_at TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        for sym in ("NIFTY", "SENSEX"):
+            cursor.execute("""
+                INSERT OR IGNORE INTO straddle_algo_config (underlying, is_running, exec_mode, lots, position_status)
+                VALUES (?, 0, 'AUTO', 1, 'FLAT')
+            """, (sym,))
+
+        # 9. Straddle Algo Paper Trades Ledger
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_algo_trades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            underlying TEXT NOT NULL,
+            expiry_code TEXT NOT NULL,
+            strike REAL NOT NULL,
+            ce_symbol TEXT NOT NULL,
+            pe_symbol TEXT NOT NULL,
+            side TEXT DEFAULT 'SELL',
+            mode TEXT NOT NULL,
+            lots INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            entry_ts INTEGER NOT NULL,
+            entry_time_ist TEXT NOT NULL,
+            entry_ce_price REAL NOT NULL,
+            entry_pe_price REAL NOT NULL,
+            entry_straddle_price REAL NOT NULL,
+            entry_vwap REAL DEFAULT 0,
+            entry_reason TEXT,
+            exit_ts INTEGER,
+            exit_time_ist TEXT,
+            exit_ce_price REAL,
+            exit_pe_price REAL,
+            exit_straddle_price REAL,
+            exit_vwap REAL,
+            exit_reason TEXT,
+            realized_pnl REAL DEFAULT 0,
+            status TEXT DEFAULT 'OPEN',
+            is_paper INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
+        # 10. Straddle Algo 1-Min Candle Evaluation & Activity Logs
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_algo_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            underlying TEXT NOT NULL,
+            candle_ts INTEGER NOT NULL,
+            candle_time_ist TEXT NOT NULL,
+            candle_date TEXT NOT NULL,
+            strike REAL NOT NULL,
+            straddle_open REAL NOT NULL,
+            straddle_high REAL NOT NULL,
+            straddle_low REAL NOT NULL,
+            straddle_close REAL NOT NULL,
+            curr_day_vwap REAL NOT NULL,
+            position_before TEXT NOT NULL,
+            position_after TEXT NOT NULL,
+            below_streak INTEGER DEFAULT 0,
+            above_streak INTEGER DEFAULT 0,
+            decision TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            is_paper INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(underlying, candle_ts)
+        );
+        """)
+        cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_straddle_algo_logs_lookup
+        ON straddle_algo_logs (underlying, id DESC);
+        """)
+
         # Strategy and leg columns migrations
         for alter_sql in [
             "ALTER TABLE strategy_legs ADD COLUMN execution_status TEXT DEFAULT 'PENDING';",

@@ -716,7 +716,7 @@ class KotakNeoManager:
         instruments = [{"segment": "nse_fo", "token": "47837", "symbol": "NIFTY..."}, ...]
         Returns dict keyed by both token and symbol.
         """
-        if not self.is_connected or not self.trade_token or not instruments:
+        if not instruments or (not self.consumer_key and not (self.is_connected and self.trade_token)):
             return {}
 
         results = {}
@@ -755,13 +755,13 @@ class KotakNeoManager:
                             for q in data_list:
                                 if not isinstance(q, dict):
                                     continue
-                                tok = str(q.get("instrumentToken") or q.get("token") or q.get("tok") or q.get("pSymbol") or "").strip()
-                                sym = str(q.get("tradingSymbol") or q.get("symbol") or q.get("trdSym") or "").strip()
+                                tok = str(q.get("exchange_token") or q.get("instrumentToken") or q.get("token") or q.get("tok") or q.get("pSymbol") or "").strip()
+                                sym = str(q.get("display_symbol") or q.get("tradingSymbol") or q.get("symbol") or q.get("trdSym") or "").strip()
                                 ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
                                 
                                 ltp_val = float(q.get("ltp") or q.get("lastPrice") or q.get("lp") or q.get("close") or ohlc.get("close") or 0.0)
-                                oi_val = int(float(q.get("openInterest") or q.get("oi") or q.get("dOpenInterest") or 0))
-                                vol_val = int(float(q.get("volume") or q.get("vol") or q.get("v") or q.get("trdVol") or 0))
+                                oi_val = int(float(q.get("open_int") or q.get("openInterest") or q.get("oi") or q.get("dOpenInterest") or 0))
+                                vol_val = int(float(q.get("last_volume") or q.get("volume") or q.get("vol") or q.get("v") or q.get("trdVol") or 0))
                                 chg_val = float(q.get("change") or q.get("netChange") or q.get("chg") or 0.0)
                                 pct_chg = float(q.get("per_change") or q.get("percentChange") or q.get("pctChange") or 0.0)
 

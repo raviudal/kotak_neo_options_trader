@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import threading
 import time
 import requests
 from datetime import datetime, date, timedelta, timezone
@@ -65,6 +66,11 @@ class StraddleAlgoService:
         self._last_broker_vol: Dict[str, int] = {}
         # Active minute candle accumulators {(underlying, expiry, strike): {...}}
         self._live_bars: Dict[Tuple[str, str, float], Dict[str, Any]] = {}
+        # Locks per underlying to make 1m close evaluation + manual trades strictly atomic
+        self._algo_locks: Dict[str, threading.Lock] = {
+            "NIFTY": threading.Lock(),
+            "SENSEX": threading.Lock()
+        }
 
     @classmethod
     def get_instance(cls) -> "StraddleAlgoService":
@@ -184,7 +190,7 @@ class StraddleAlgoService:
     def _get_live_batch_option_quotes(self, user_id: int, ce_inst, pe_inst) -> Dict[str, Dict[str, Any]]:
         from backend.kotak_service import KotakNeoManager
         manager = KotakNeoManager.get_instance(user_id)
-        if not manager.is_connected or not ce_inst or not pe_inst:
+        if (not manager.is_connected and not manager.consumer_key) or not ce_inst or not pe_inst:
             return {}
         try:
             return manager.get_batch_quotes([
@@ -256,9 +262,10 @@ class StraddleAlgoService:
 
     async def start_recorder_loop(self):
         """
-        Lightweight background recorder: during market hours (09:15-15:30 IST Mon-Fri),
-        snapshots live CE+PE quotes for the 9:15-open ATM straddles (NIFTY & SENSEX)
-        once every 5 seconds into SQLite `straddle_candles`.
+        Lightweight background recorder + autonomous Straddle Algo engine:
+        1. During market hours (09:15-15:30 IST Mon-Fri), snapshots live CE+PE quotes
+           for the 9:15-open ATM straddles (NIFTY & SENSEX) every 5s into SQLite `straddle_candles`.
+        2. Evaluates both NIFTY and SENSEX Straddle Algos independently on every 1-minute candle close.
         Zero impact on order execution or existing market_engine loop.
         """
         from backend.instrument_master import InstrumentMaster
@@ -266,7 +273,7 @@ class StraddleAlgoService:
         from backend.market_engine import market_engine
 
         self.is_running = True
-        logger.info("Straddle Algo 1-min live candle recorder started.")
+        logger.info("Straddle Algo 1-min live candle recorder & autonomous engine started.")
         while self.is_running:
             try:
                 now_ist = datetime.now(IST)
@@ -275,7 +282,7 @@ class StraddleAlgoService:
 
                 if is_weekday and 915 <= hhmm <= 1529:
                     manager = KotakNeoManager.get_instance(1)
-                    if manager.is_connected:
+                    if manager.is_connected or manager.consumer_key:
                         master = InstrumentMaster.get_instance()
                         targets = []
                         resolved_meta = {}
@@ -286,6 +293,15 @@ class StraddleAlgoService:
                             open_915 = market_engine.sensex_open if is_sensex else market_engine.nifty_open
                             spot_live = market_engine.sensex_spot if is_sensex else market_engine.nifty_spot
                             anchor_spot = open_915 if (open_915 and open_915 > 0) else spot_live
+
+                            if not anchor_spot or anchor_spot <= 0:
+                                # Fallback to cached Yahoo 09:15 open / latest spot
+                                y_sess = self._fetch_yahoo_1m_sessions("^BSESN" if is_sensex else "^NSEI")
+                                today_str = now_ist.strftime("%Y-%m-%d")
+                                if today_str in y_sess and y_sess[today_str]:
+                                    anchor_spot = y_sess[today_str][0]["open"]
+                                    spot_live = y_sess[today_str][-1]["close"]
+
                             if not anchor_spot or anchor_spot <= 0:
                                 continue
 
@@ -363,8 +379,11 @@ class StraddleAlgoService:
                                     cur_bar["spot_close"] = spot_live
 
                                 await asyncio.to_thread(self._upsert_recorded_candle, dict(cur_bar))
+
+                # Evaluate independent NIFTY & SENSEX 1m Straddle Algos on newly closed candles
+                await asyncio.to_thread(self.evaluate_algo_for_all)
             except Exception as e:
-                logger.debug(f"Straddle recorder loop error: {e}")
+                logger.debug(f"Straddle recorder/algo loop error: {e}")
 
             await asyncio.sleep(5)
 
@@ -731,6 +750,9 @@ class StraddleAlgoService:
 
         latest_candle = enriched_candles[-1] if enriched_candles else None
 
+        # Fetch recorded algo trades for this underlying & current/prev session for chart annotations
+        chart_trades = self._get_trades_for_dates(u, selected_dates)
+
         return {
             "status": "success",
             "underlying": u,
@@ -738,6 +760,7 @@ class StraddleAlgoService:
             "expiry_code": exp_code,
             "expiry_display": exp_display,
             "atm_strike": int(atm_strike),
+            "lot_size": int(ce_inst.lot_size or (20 if is_sensex else 65)),
             "open_915": round(curr_915_open, 2),
             "live_spot": round(latest_spot, 2),
             "ce_symbol": ce_inst.trading_symbol,
@@ -763,7 +786,564 @@ class StraddleAlgoService:
                 "curr_day_bars": curr_day_bars_count,
                 "displayed_bars": len(enriched_candles)
             },
+            "trades": chart_trades,
             "candles": enriched_candles
+        }
+
+    # =========================================================================
+    # INDEPENDENT AUTONOMOUS 1-MIN STRADDLE ALGO ENGINE (PAPER TRADING ONLY)
+    # =========================================================================
+
+    def _get_trades_for_dates(self, underlying: str, dates: List[str]) -> List[Dict[str, Any]]:
+        if not dates:
+            return []
+        try:
+            with get_db() as conn:
+                rows = conn.execute("""
+                    SELECT * FROM straddle_algo_trades
+                    WHERE underlying = ?
+                    ORDER BY id ASC LIMIT 200
+                """, (underlying.upper(),)).fetchall()
+                return [dict(r) for r in rows]
+        except Exception:
+            return []
+
+    def _get_config_row(self, underlying: str) -> Dict[str, Any]:
+        u = underlying.upper()
+        with get_db() as conn:
+            row = conn.execute("SELECT * FROM straddle_algo_config WHERE underlying = ?", (u,)).fetchone()
+            if not row:
+                conn.execute(
+                    "INSERT OR IGNORE INTO straddle_algo_config (underlying, is_running, exec_mode, lots, position_status) VALUES (?, 0, 'AUTO', 1, 'FLAT')",
+                    (u,)
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM straddle_algo_config WHERE underlying = ?", (u,)).fetchone()
+            return dict(row)
+
+    def _get_open_trade(self, underlying: str) -> Optional[Dict[str, Any]]:
+        with get_db() as conn:
+            row = conn.execute("""
+                SELECT * FROM straddle_algo_trades
+                WHERE underlying = ? AND status = 'OPEN'
+                ORDER BY id DESC LIMIT 1
+            """, (underlying.upper(),)).fetchone()
+            return dict(row) if row else None
+
+    def _insert_algo_log(
+        self, underlying: str, candle_ts: int, candle_time_ist: str, candle_date: str,
+        strike: float, o: float, h: float, l: float, c: float, vwap: float,
+        pos_before: str, pos_after: str, below_streak: int, above_streak: int,
+        decision: str, reason: str
+    ):
+        try:
+            with get_db() as conn:
+                conn.execute("""
+                    INSERT INTO straddle_algo_logs (
+                        underlying, candle_ts, candle_time_ist, candle_date, strike,
+                        straddle_open, straddle_high, straddle_low, straddle_close, curr_day_vwap,
+                        position_before, position_after, below_streak, above_streak,
+                        decision, reason, is_paper
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    ON CONFLICT(underlying, candle_ts) DO UPDATE SET
+                        position_after = excluded.position_after,
+                        below_streak = excluded.below_streak,
+                        above_streak = excluded.above_streak,
+                        decision = excluded.decision,
+                        reason = excluded.reason
+                """, (
+                    underlying.upper(), int(candle_ts), candle_time_ist, candle_date, float(strike),
+                    float(o), float(h), float(l), float(c), float(vwap),
+                    pos_before, pos_after, int(below_streak), int(above_streak),
+                    decision, reason
+                ))
+                conn.commit()
+        except Exception as e:
+            logger.warning(f"Failed to insert straddle_algo_log: {e}")
+
+    def evaluate_algo_for_all(self):
+        for u in ("NIFTY", "SENSEX"):
+            try:
+                self.evaluate_algo_for_underlying(u)
+            except Exception as e:
+                logger.debug(f"Algo evaluation error for {u}: {e}")
+
+    def evaluate_algo_for_underlying(self, underlying: str):
+        """
+        Evaluates all newly closed 1-minute candles for the given underlying ('NIFTY' or 'SENSEX').
+        Strictly independent of chart timeframe or selected UI tab.
+        Rules (1-min TF, Current Day VWAP with source OC2, Paper Trading ONLY):
+          - When FLAT & AUTO: Enter SELL Straddle when 2 consecutive 1m candles close BELOW Current-Day VWAP (including 09:15 + 09:16).
+          - When SHORT_OPEN & AUTO: Exit SELL Straddle when 2 consecutive 1m candles close ABOVE Current-Day VWAP.
+          - When FLAT again & AUTO: Re-enter SELL Straddle when 2 consecutive 1m candles close BELOW Current-Day VWAP.
+        """
+        u = underlying.upper()
+        lock = self._algo_locks.get(u)
+        if not lock:
+            return
+
+        with lock:
+            cfg = self._get_config_row(u)
+            if not cfg.get("is_running"):
+                return
+
+            chart_res = self.get_straddle_chart_data(
+                underlying=u,
+                tf=1,
+                expiry_code=cfg.get("expiry_code") or None,
+                user_id=1
+            )
+            if chart_res.get("status") != "success" or not chart_res.get("candles"):
+                return
+
+            now_ts = int(time.time())
+            curr_date = chart_res.get("curr_day_date")
+            exp_code = chart_res.get("expiry_code")
+            atm_strike = float(chart_res.get("atm_strike") or 0)
+            ce_sym = chart_res.get("ce_symbol") or ""
+            pe_sym = chart_res.get("pe_symbol") or ""
+            lot_size = int(chart_res.get("lot_size") or (20 if u == "SENSEX" else 65))
+            lots = max(1, int(cfg.get("lots") or 1))
+            quantity = lots * lot_size
+
+            # Only evaluate closed 1-min candles from current session (curr_day_vwap must exist)
+            closed_curr_bars = [
+                c for c in chart_res["candles"]
+                if c.get("session") == "CURR"
+                and c.get("curr_day_vwap") is not None
+                and (int(c["time"]) + 60) <= now_ts
+            ]
+            if not closed_curr_bars:
+                return
+
+            last_eval_ts = int(cfg.get("last_eval_candle_ts") or 0)
+            new_bars = [b for b in closed_curr_bars if int(b["time"]) > last_eval_ts]
+            if not new_bars:
+                return
+
+            below_streak = int(cfg.get("below_vwap_streak") or 0)
+            above_streak = int(cfg.get("above_vwap_streak") or 0)
+            exec_mode = str(cfg.get("exec_mode") or "AUTO").upper()
+
+            for b in new_bars:
+                b_ts = int(b["time"])
+                b_ist = b["ist_time"]
+                b_date = b["date"]
+                b_close = float(b["close"])
+                b_vwap = float(b["curr_day_vwap"])
+                b_dt = datetime.fromtimestamp(b_ts, tz=IST)
+
+                # Reset streaks cleanly at the start of a fresh session (09:15 candle)
+                if b_dt.hour == 9 and b_dt.minute == 15:
+                    below_streak = 0
+                    above_streak = 0
+
+                is_below = b_close < b_vwap
+                is_above = b_close > b_vwap
+
+                if is_below:
+                    below_streak += 1
+                    above_streak = 0
+                elif is_above:
+                    above_streak += 1
+                    below_streak = 0
+                else:
+                    below_streak = 0
+                    above_streak = 0
+
+                open_trade = self._get_open_trade(u)
+                pos_before = (
+                    "SHORT_OPEN" if (open_trade and open_trade["side"] == "SELL")
+                    else ("LONG_OPEN" if (open_trade and open_trade["side"] == "BUY") else "FLAT")
+                )
+                pos_after = pos_before
+                decision = "STAY_FLAT"
+                reason = ""
+
+                if pos_before == "FLAT":
+                    if exec_mode == "AUTO":
+                        if below_streak >= 2:
+                            reason = (
+                                f"2 consecutive 1m candles closed BELOW Current-Day VWAP "
+                                f"(Close ₹{b_close:.2f} < VWAP ₹{b_vwap:.2f}). "
+                                f"Entered PAPER Straddle SELL ({lots} Lot / {quantity} Qty) @ ₹{b_close:.2f}."
+                            )
+                            with get_db() as conn:
+                                conn.execute("""
+                                    INSERT INTO straddle_algo_trades (
+                                        underlying, expiry_code, strike, ce_symbol, pe_symbol,
+                                        side, mode, lots, quantity,
+                                        entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
+                                        entry_straddle_price, entry_vwap, entry_reason, status, is_paper
+                                    ) VALUES (?, ?, ?, ?, ?, 'SELL', 'AUTO', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1)
+                                """, (
+                                    u, exp_code, atm_strike, ce_sym, pe_sym,
+                                    lots, quantity, b_ts, b_ist,
+                                    float(b.get("ce_close") or 0.0), float(b.get("pe_close") or 0.0),
+                                    b_close, b_vwap, reason
+                                ))
+                                conn.commit()
+                            pos_after = "SHORT_OPEN"
+                            decision = "ENTER_SELL"
+                            below_streak = 0
+                            above_streak = 0
+                            logger.info(f"⚡ [ALGO {u}] ENTER_SELL @ ₹{b_close:.2f} (VWAP ₹{b_vwap:.2f}) at {b_ist}")
+                        elif is_below:
+                            decision = "WAIT_BELOW"
+                            reason = (
+                                f"1m candle closed BELOW VWAP (Close ₹{b_close:.2f} < VWAP ₹{b_vwap:.2f}) "
+                                f"[Streak {below_streak}/2]. Waiting for 2nd consecutive close below VWAP to enter."
+                            )
+                        else:
+                            decision = "STAY_FLAT"
+                            reason = (
+                                f"1m candle closed ABOVE/AT VWAP (Close ₹{b_close:.2f} ≥ VWAP ₹{b_vwap:.2f}). "
+                                f"Staying FLAT (Short Straddle never held above VWAP)."
+                            )
+                    else:
+                        decision = "MANUAL_WATCH"
+                        reason = (
+                            f"MANUAL mode (Flat): 1m Close ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f} "
+                            f"({'Below' if is_below else 'Above'} VWAP). Waiting for manual action."
+                        )
+
+                elif pos_before == "SHORT_OPEN" and open_trade:
+                    if exec_mode == "AUTO":
+                        if above_streak >= 2:
+                            entry_p = float(open_trade["entry_straddle_price"])
+                            qty = int(open_trade["quantity"])
+                            pnl = round((entry_p - b_close) * qty, 2)
+                            reason = (
+                                f"2 consecutive 1m candles closed ABOVE Current-Day VWAP "
+                                f"(Close ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f}). "
+                                f"Exited PAPER Straddle SELL @ ₹{b_close:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+                            )
+                            with get_db() as conn:
+                                conn.execute("""
+                                    UPDATE straddle_algo_trades
+                                    SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
+                                        exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                                        realized_pnl = ?, status = 'CLOSED'
+                                    WHERE id = ?
+                                """, (
+                                    b_ts, b_ist,
+                                    float(b.get("ce_close") or 0.0), float(b.get("pe_close") or 0.0),
+                                    b_close, b_vwap, reason, pnl, open_trade["id"]
+                                ))
+                                conn.commit()
+                            pos_after = "FLAT"
+                            decision = "EXIT_SELL"
+                            above_streak = 0
+                            below_streak = 0
+                            logger.info(f"⚡ [ALGO {u}] EXIT_SELL @ ₹{b_close:.2f} (VWAP ₹{b_vwap:.2f}) | PnL: {pnl:.2f}")
+                        elif is_above:
+                            decision = "WARN_ABOVE"
+                            reason = (
+                                f"Holding Short Straddle: 1st 1m candle closed ABOVE VWAP "
+                                f"(Close ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f}) [1/2]. Will exit if next 1m close stays above VWAP."
+                            )
+                        else:
+                            decision = "HOLD_SHORT"
+                            reason = (
+                                f"1m candle closed BELOW/AT VWAP (Close ₹{b_close:.2f} ≤ VWAP ₹{b_vwap:.2f}). "
+                                f"Holding Paper Straddle SELL (Above-VWAP streak reset 0/2)."
+                            )
+                    else:
+                        decision = "MANUAL_HOLD"
+                        reason = (
+                            f"MANUAL mode (Holding Short @ ₹{open_trade['entry_straddle_price']:.2f}): "
+                            f"1m Close ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f}."
+                        )
+
+                else:
+                    # Manual LONG_OPEN position
+                    decision = "HOLD_LONG"
+                    reason = (
+                        f"Holding Manual BUY Straddle @ ₹{open_trade['entry_straddle_price']:.2f}: "
+                        f"1m Close ₹{b_close:.2f} vs VWAP ₹{b_vwap:.2f}."
+                    )
+
+                self._insert_algo_log(
+                    u, b_ts, b_ist, b_date, atm_strike,
+                    float(b["open"]), float(b["high"]), float(b["low"]), b_close, b_vwap,
+                    pos_before, pos_after, below_streak, above_streak, decision, reason
+                )
+                last_eval_ts = b_ts
+
+            with get_db() as conn:
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET position_status = ?, below_vwap_streak = ?, above_vwap_streak = ?,
+                        last_eval_candle_ts = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE underlying = ?
+                """, (
+                    "SHORT_OPEN" if (self._get_open_trade(u) and self._get_open_trade(u)["side"] == "SELL")
+                    else ("LONG_OPEN" if self._get_open_trade(u) else "FLAT"),
+                    below_streak, above_streak, last_eval_ts, u
+                ))
+                conn.commit()
+
+    def start_algo(self, underlying: str, lots: int = 1, expiry_code: Optional[str] = None) -> Dict[str, Any]:
+        u = underlying.upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+
+        lock = self._algo_locks[u]
+        with lock:
+            cfg = self._get_config_row(u)
+            exp_val = expiry_code if expiry_code is not None else (cfg.get("expiry_code") or "")
+            lots_val = max(1, int(lots or cfg.get("lots") or 1))
+
+            # Set baseline last_eval_candle_ts to the latest already-closed candle prior to starting,
+            # UNLESS it's before 09:16 IST (so 09:15 and 09:16 candles will both be evaluated cleanly!)
+            now_ist = datetime.now(IST)
+            now_ts = int(time.time())
+            hhmm = now_ist.hour * 100 + now_ist.minute
+            baseline_ts = int(cfg.get("last_eval_candle_ts") or 0)
+
+            chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val or None, user_id=1)
+            closed_curr = [
+                c for c in (chart_res.get("candles") or [])
+                if c.get("session") == "CURR" and c.get("curr_day_vwap") is not None and (int(c["time"]) + 60) <= now_ts
+            ]
+
+            if hhmm >= 917 and closed_curr:
+                latest_closed = closed_curr[-1]
+                # Only advance baseline if never evaluated today so we don't replay past morning bars
+                today_0915_ts = int(now_ist.replace(hour=9, minute=15, second=0, microsecond=0).timestamp())
+                if baseline_ts < today_0915_ts:
+                    baseline_ts = int(latest_closed["time"])
+                    self._insert_algo_log(
+                        u, baseline_ts, latest_closed["ist_time"], latest_closed["date"],
+                        float(chart_res.get("atm_strike") or 0),
+                        float(latest_closed["open"]), float(latest_closed["high"]),
+                        float(latest_closed["low"]), float(latest_closed["close"]),
+                        float(latest_closed["curr_day_vwap"]),
+                        cfg.get("position_status", "FLAT"), cfg.get("position_status", "FLAT"),
+                        0, 0, "ALGO_STARTED",
+                        f"Started {u} Straddle Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot) anchored at 09:15 ATM {chart_res.get('atm_strike')}. Monitoring next 1m candle close."
+                    )
+
+            with get_db() as conn:
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET is_running = 1, lots = ?, expiry_code = ?, below_vwap_streak = 0, above_vwap_streak = 0,
+                        last_eval_candle_ts = ?, started_at = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE underlying = ?
+                """, (lots_val, exp_val, baseline_ts, now_ist.isoformat(), u))
+                conn.commit()
+
+        return self.get_algo_state(u)
+
+    def stop_algo(self, underlying: str) -> Dict[str, Any]:
+        u = underlying.upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+        lock = self._algo_locks[u]
+        with lock:
+            with get_db() as conn:
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET is_running = 0, updated_at = CURRENT_TIMESTAMP
+                    WHERE underlying = ?
+                """, (u,))
+                conn.commit()
+        return self.get_algo_state(u)
+
+    def set_algo_mode(self, underlying: str, exec_mode: str, lots: Optional[int] = None) -> Dict[str, Any]:
+        u = underlying.upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+        mode_norm = "MANUAL" if str(exec_mode).upper() == "MANUAL" else "AUTO"
+        lock = self._algo_locks[u]
+        with lock:
+            cfg = self._get_config_row(u)
+            lots_val = max(1, int(lots)) if lots is not None else int(cfg.get("lots") or 1)
+            with get_db() as conn:
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET exec_mode = ?, lots = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE underlying = ?
+                """, (mode_norm, lots_val, u))
+                conn.commit()
+        return self.get_algo_state(u)
+
+    def place_manual_trade(self, underlying: str, action: str, lots: int = 1, expiry_code: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Places a 100% Paper manual Straddle SELL or BUY/EXIT order for the selected underlying.
+        """
+        u = underlying.upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+        act = str(action).upper()
+        if act not in ("SELL", "BUY", "EXIT"):
+            raise ValueError("Invalid manual straddle action. Expected SELL, BUY, or EXIT.")
+
+        lock = self._algo_locks[u]
+        with lock:
+            cfg = self._get_config_row(u)
+            exp_val = expiry_code or cfg.get("expiry_code") or None
+            lots_val = max(1, int(lots or cfg.get("lots") or 1))
+            chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val, user_id=1)
+            if chart_res.get("status") != "success":
+                raise RuntimeError(chart_res.get("message") or "Could not fetch live straddle quote")
+
+            exp_code = chart_res["expiry_code"]
+            atm_strike = float(chart_res["atm_strike"])
+            ce_sym = chart_res["ce_symbol"]
+            pe_sym = chart_res["pe_symbol"]
+            ce_ltp = float(chart_res["ce_ltp"])
+            pe_ltp = float(chart_res["pe_ltp"])
+            strad_ltp = round(ce_ltp + pe_ltp, 2)
+            curr_vwap = float(chart_res.get("curr_day_vwap") or strad_ltp)
+            lot_size = int(chart_res.get("lot_size") or (20 if u == "SENSEX" else 65))
+            quantity = lots_val * lot_size
+
+            now_ist = datetime.now(IST)
+            now_ts = int(now_ist.timestamp())
+            now_ist_str = now_ist.strftime("%d %b %H:%M:%S")
+            now_date = now_ist.strftime("%Y-%m-%d")
+
+            open_trade = self._get_open_trade(u)
+
+            # Determine if closing existing trade or opening new one
+            if open_trade and (act == "EXIT" or (act == "BUY" and open_trade["side"] == "SELL") or (act == "SELL" and open_trade["side"] == "BUY")):
+                entry_p = float(open_trade["entry_straddle_price"])
+                qty = int(open_trade["quantity"])
+                is_short = (open_trade["side"] == "SELL")
+                pnl = round(((entry_p - strad_ltp) if is_short else (strad_ltp - entry_p)) * qty, 2)
+                reason = f"Manual {act} (Paper Square-Off) @ ₹{strad_ltp:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}"
+                with get_db() as conn:
+                    conn.execute("""
+                        UPDATE straddle_algo_trades
+                        SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
+                            exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                            realized_pnl = ?, status = 'CLOSED'
+                        WHERE id = ?
+                    """, (now_ts, now_ist_str, ce_ltp, pe_ltp, strad_ltp, curr_vwap, reason, pnl, open_trade["id"]))
+                    conn.execute("UPDATE straddle_algo_config SET position_status = 'FLAT', updated_at = CURRENT_TIMESTAMP WHERE underlying = ?", (u,))
+                    conn.commit()
+                self._insert_algo_log(
+                    u, now_ts, now_ist.strftime("%d %b %H:%M"), now_date, atm_strike,
+                    strad_ltp, strad_ltp, strad_ltp, strad_ltp, curr_vwap,
+                    "SHORT_OPEN" if is_short else "LONG_OPEN", "FLAT",
+                    0, 0, "MANUAL_EXIT", reason
+                )
+            elif open_trade:
+                raise ValueError(f"An open {u} {open_trade['side']} straddle position already exists. Square off before opening another.")
+            else:
+                if act == "EXIT":
+                    raise ValueError(f"No open {u} straddle position to exit.")
+                side = act  # 'SELL' or 'BUY'
+                reason = f"Manual Paper Straddle {side} ({lots_val} Lot / {quantity} Qty) @ ₹{strad_ltp:.2f} (CE ₹{ce_ltp:.2f} + PE ₹{pe_ltp:.2f})"
+                with get_db() as conn:
+                    conn.execute("""
+                        INSERT INTO straddle_algo_trades (
+                            underlying, expiry_code, strike, ce_symbol, pe_symbol,
+                            side, mode, lots, quantity,
+                            entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
+                            entry_straddle_price, entry_vwap, entry_reason, status, is_paper
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1)
+                    """, (
+                        u, exp_code, atm_strike, ce_sym, pe_sym, side,
+                        lots_val, quantity, now_ts, now_ist_str,
+                        ce_ltp, pe_ltp, strad_ltp, curr_vwap, reason
+                    ))
+                    new_pos = "SHORT_OPEN" if side == "SELL" else "LONG_OPEN"
+                    conn.execute("UPDATE straddle_algo_config SET position_status = ?, updated_at = CURRENT_TIMESTAMP WHERE underlying = ?", (new_pos, u))
+                    conn.commit()
+                self._insert_algo_log(
+                    u, now_ts, now_ist.strftime("%d %b %H:%M"), now_date, atm_strike,
+                    strad_ltp, strad_ltp, strad_ltp, strad_ltp, curr_vwap,
+                    "FLAT", new_pos, 0, 0, f"MANUAL_{side}", reason
+                )
+
+        return self.get_algo_state(u)
+
+    def square_off_trade(self, trade_id: int) -> Dict[str, Any]:
+        with get_db() as conn:
+            row = conn.execute("SELECT * FROM straddle_algo_trades WHERE id = ?", (trade_id,)).fetchone()
+            if not row:
+                raise ValueError("Trade not found")
+            trade = dict(row)
+        if trade["status"] != "OPEN":
+            raise ValueError("Trade is already closed")
+        return self.place_manual_trade(trade["underlying"], "EXIT", trade["lots"], trade["expiry_code"])
+
+    def get_algo_state(self, underlying: str = "NIFTY") -> Dict[str, Any]:
+        u = (underlying or "NIFTY").upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+
+        configs = {
+            "NIFTY": self._get_config_row("NIFTY"),
+            "SENSEX": self._get_config_row("SENSEX")
+        }
+
+        with get_db() as conn:
+            all_trades = [dict(r) for r in conn.execute("SELECT * FROM straddle_algo_trades ORDER BY id DESC LIMIT 100").fetchall()]
+            u_logs = [dict(r) for r in conn.execute("SELECT * FROM straddle_algo_logs WHERE underlying = ? ORDER BY candle_ts DESC LIMIT 120", (u,)).fetchall()]
+
+        # Compute live unrealized PnL for any OPEN trades using current straddle LTP
+        live_ltps: Dict[str, Dict[str, Any]] = {}
+        for sym in ("NIFTY", "SENSEX"):
+            has_open = any(t["underlying"] == sym and t["status"] == "OPEN" for t in all_trades)
+            if has_open or sym == u:
+                try:
+                    c_data = self.get_straddle_chart_data(sym, tf=1, expiry_code=configs[sym].get("expiry_code") or None, user_id=1)
+                    if c_data.get("status") == "success":
+                        live_ltps[sym] = {
+                            "straddle_ltp": float(c_data.get("straddle_ltp") or 0.0),
+                            "ce_ltp": float(c_data.get("ce_ltp") or 0.0),
+                            "pe_ltp": float(c_data.get("pe_ltp") or 0.0),
+                            "curr_day_vwap": c_data.get("curr_day_vwap"),
+                            "atm_strike": c_data.get("atm_strike")
+                        }
+                except Exception:
+                    pass
+
+        pnl_summary = {
+            "NIFTY": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0},
+            "SENSEX": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0}
+        }
+
+        enriched_trades = []
+        for t in all_trades:
+            sym = t["underlying"]
+            if sym not in pnl_summary:
+                continue
+            pnl_summary[sym]["trades_count"] += 1
+            if t["status"] == "OPEN":
+                pnl_summary[sym]["open_count"] += 1
+                cur_strad = live_ltps.get(sym, {}).get("straddle_ltp", float(t["entry_straddle_price"]))
+                cur_ce = live_ltps.get(sym, {}).get("ce_ltp", float(t["entry_ce_price"]))
+                cur_pe = live_ltps.get(sym, {}).get("pe_ltp", float(t["entry_pe_price"]))
+                entry_p = float(t["entry_straddle_price"])
+                qty = int(t["quantity"])
+                is_short = (t["side"] == "SELL")
+                unrealized = round(((entry_p - cur_strad) if is_short else (cur_strad - entry_p)) * qty, 2)
+                t["current_straddle_price"] = cur_strad
+                t["current_ce_price"] = cur_ce
+                t["current_pe_price"] = cur_pe
+                t["unrealized_pnl"] = unrealized
+                pnl_summary[sym]["unrealized"] = round(pnl_summary[sym]["unrealized"] + unrealized, 2)
+            else:
+                t["unrealized_pnl"] = 0.0
+                pnl_summary[sym]["realized"] = round(pnl_summary[sym]["realized"] + float(t.get("realized_pnl") or 0.0), 2)
+            if sym == u:
+                enriched_trades.append(t)
+
+        for sym in ("NIFTY", "SENSEX"):
+            pnl_summary[sym]["total"] = round(pnl_summary[sym]["realized"] + pnl_summary[sym]["unrealized"], 2)
+
+        return {
+            "status": "success",
+            "selected_underlying": u,
+            "configs": configs,
+            "live_quotes": live_ltps,
+            "pnl_summary": pnl_summary,
+            "trades": enriched_trades,
+            "logs": u_logs
         }
 
 
