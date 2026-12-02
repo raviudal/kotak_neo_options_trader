@@ -760,6 +760,7 @@ class KotakNeoManager:
                                 ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
                                 
                                 ltp_val = float(q.get("ltp") or q.get("lastPrice") or q.get("lp") or q.get("close") or ohlc.get("close") or 0.0)
+                                avg_cost_val = float(q.get("avg_cost") or q.get("atp") or q.get("averagePrice") or 0.0)
                                 oi_val = int(float(q.get("open_int") or q.get("openInterest") or q.get("oi") or q.get("dOpenInterest") or 0))
                                 vol_val = int(float(q.get("last_volume") or q.get("volume") or q.get("vol") or q.get("v") or q.get("trdVol") or 0))
                                 chg_val = float(q.get("change") or q.get("netChange") or q.get("chg") or 0.0)
@@ -767,6 +768,7 @@ class KotakNeoManager:
 
                                 q_dict = {
                                     "ltp": round(ltp_val, 2),
+                                    "avg_cost": round(avg_cost_val, 2),
                                     "oi": oi_val,
                                     "volume": vol_val,
                                     "change": round(chg_val, 2),

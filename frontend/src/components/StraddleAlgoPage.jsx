@@ -44,6 +44,8 @@ const DECISION_BADGES = {
   MANUAL_BUY: 'bg-emerald-100 text-emerald-800 border-emerald-300',
   MANUAL_EXIT: 'bg-blue-100 text-blue-800 border-blue-300',
   ALGO_STARTED: 'bg-purple-100 text-purple-800 border-purple-300',
+  INTRA_SQOFF: 'bg-amber-100 text-amber-900 border-amber-300',
+  EOD_CUTOFF: 'bg-slate-200 text-slate-700 border-slate-300',
   MANUAL_WATCH: 'bg-slate-100 text-slate-600 border-slate-200',
   MANUAL_HOLD: 'bg-indigo-100 text-indigo-700 border-indigo-200'
 };
@@ -72,6 +74,7 @@ export default function StraddleAlgoPage({
 
   // Right-side panel state
   const [rightTab, setRightTab] = useState('LOGS'); // 'LOGS' | 'TRADES'
+  const [tradesScope, setTradesScope] = useState('ALL'); // 'ALL' (Combined Day) | 'SELECTED'
   const [lotsInput, setLotsInput] = useState(1);
 
   // Layer visibility toggles
@@ -192,7 +195,8 @@ export default function StraddleAlgoPage({
           pnl_summary: {
             ...prev.pnl_summary,
             ...(straddleLive?.NIFTY?.pnl ? { NIFTY: { ...(prev.pnl_summary?.NIFTY || {}), ...straddleLive.NIFTY.pnl } } : {}),
-            ...(straddleLive?.SENSEX?.pnl ? { SENSEX: { ...(prev.pnl_summary?.SENSEX || {}), ...straddleLive.SENSEX.pnl } } : {})
+            ...(straddleLive?.SENSEX?.pnl ? { SENSEX: { ...(prev.pnl_summary?.SENSEX || {}), ...straddleLive.SENSEX.pnl } } : {}),
+            ...(straddleLive?.COMBINED ? { COMBINED: { ...(prev.pnl_summary?.COMBINED || {}), ...straddleLive.COMBINED } } : {})
           }
         };
       });
@@ -560,6 +564,7 @@ export default function StraddleAlgoPage({
   const liveCeLtp = (wsObj?.ce_ltp > 0 ? wsObj.ce_ltp : null) ?? (chartData?.ce_token && ltpCache?.[chartData.ce_token]) ?? chartData?.ce_ltp;
   const livePeLtp = (wsObj?.pe_ltp > 0 ? wsObj.pe_ltp : null) ?? (chartData?.pe_token && ltpCache?.[chartData.pe_token]) ?? chartData?.pe_ltp;
   const liveStraddleLtp = (liveCeLtp > 0 && livePeLtp > 0) ? Number(liveCeLtp) + Number(livePeLtp) : (wsObj?.straddle_ltp || chartData?.straddle_ltp);
+  const liveBrokerAtp = (wsObj?.broker_atp > 0 ? wsObj.broker_atp : null) ?? chartData?.broker_atp;
   const liveCurrVwap = wsObj?.curr_day_vwap ?? chartData?.curr_day_vwap;
   const livePrevVwap = wsObj?.prev_day_vwap ?? chartData?.prev_day_vwap;
 
@@ -575,6 +580,14 @@ export default function StraddleAlgoPage({
   const isAlgoRunning = Boolean(currentCfg.is_running);
   const execMode = currentCfg.exec_mode || 'AUTO';
   const currentPnlSummary = algoState?.pnl_summary?.[underlying] || { realized: 0, unrealized: 0, total: 0, trades_count: 0, open_count: 0 };
+  const combinedPnlSummary = algoState?.pnl_summary?.COMBINED || {
+    realized: (algoState?.pnl_summary?.NIFTY?.realized || 0) + (algoState?.pnl_summary?.SENSEX?.realized || 0),
+    unrealized: (algoState?.pnl_summary?.NIFTY?.unrealized || 0) + (algoState?.pnl_summary?.SENSEX?.unrealized || 0),
+    total: (algoState?.pnl_summary?.NIFTY?.total || 0) + (algoState?.pnl_summary?.SENSEX?.total || 0),
+    trades_count: (algoState?.pnl_summary?.NIFTY?.trades_count || 0) + (algoState?.pnl_summary?.SENSEX?.trades_count || 0),
+    open_count: (algoState?.pnl_summary?.NIFTY?.open_count || 0) + (algoState?.pnl_summary?.SENSEX?.open_count || 0)
+  };
+  const allTodayTrades = Array.isArray(algoState?.all_today_trades) ? algoState.all_today_trades : displayedTrades;
   const openTrade = displayedTrades.find((t) => t.status === 'OPEN') || null;
   const closedTrades = displayedTrades.filter((t) => t.status === 'CLOSED');
   const candleLogs = algoState?.logs || [];
@@ -817,37 +830,41 @@ export default function StraddleAlgoPage({
 
           <div className="bg-purple-50/60 border border-purple-200 rounded-xl p-2.5 shadow-2xs">
             <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 block">
-              Current Day VWAP (OC2)
+              Live 1m VWAP (OC2)
             </span>
             <span className="text-sm font-black font-mono text-purple-900">
               ₹{liveCurrVwap ? Number(liveCurrVwap).toFixed(2) : '--'}
             </span>
-            <span className="text-[10px] text-purple-600 font-semibold block truncate">
-              {chartData?.curr_day_label || 'Current Day'}
+            <span className="text-[10px] text-purple-700 font-mono font-semibold block truncate">
+              Broker ATP: {liveBrokerAtp ? `₹${Number(liveBrokerAtp).toFixed(2)}` : '--'}
             </span>
           </div>
 
           <div className="bg-orange-50/60 border border-orange-200 rounded-xl p-2.5 shadow-2xs">
             <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700 block">
-              Prev Day VWAP (Anchored)
+              {livePrevVwap ? 'Prev VWAP / Ref' : 'Broker Day O / Prev C'}
             </span>
             <span className="text-sm font-black font-mono text-orange-900">
-              ₹{livePrevVwap ? Number(livePrevVwap).toFixed(2) : '--'}
+              {livePrevVwap
+                ? `₹${Number(livePrevVwap).toFixed(2)}`
+                : (chartData?.broker_prev_close ? `₹${Number(chartData.broker_prev_close).toFixed(2)}` : '--')}
             </span>
-            <span className="text-[10px] text-orange-600 font-semibold block truncate">
-              From {chartData?.prev_day_label || 'Prev Working Day'}
+            <span className="text-[10px] text-orange-700 font-mono font-semibold block truncate">
+              {livePrevVwap
+                ? `From ${chartData?.prev_day_label || 'Prev Working Day'}`
+                : `9:15 Open: ${chartData?.broker_day_open ? `₹${Number(chartData.broker_day_open).toFixed(2)}` : '--'}`}
             </span>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-2.5 shadow-2xs">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-              {underlying} Paper P&L
+          <div className={`border rounded-xl p-2.5 shadow-2xs ${combinedPnlSummary.total >= 0 ? 'bg-emerald-50/60 border-emerald-200' : 'bg-rose-50/60 border-rose-200'}`}>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block">
+              Combined Day P&amp;L
             </span>
-            <span className={`text-sm font-black font-mono ${currentPnlSummary.total >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-              {currentPnlSummary.total >= 0 ? '+' : ''}₹{currentPnlSummary.total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            <span className={`text-sm font-black font-mono ${combinedPnlSummary.total >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+              {combinedPnlSummary.total >= 0 ? '+' : ''}₹{combinedPnlSummary.total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
-            <span className="text-[10px] text-slate-500 block font-mono">
-              Trades: {currentPnlSummary.trades_count} ({currentPnlSummary.open_count} Open)
+            <span className="text-[10px] text-slate-600 block font-mono truncate">
+              {underlying}: {currentPnlSummary.total >= 0 ? '+' : ''}₹{currentPnlSummary.total.toFixed(0)} • {combinedPnlSummary.trades_count} Trades
             </span>
           </div>
         </div>
@@ -954,12 +971,12 @@ export default function StraddleAlgoPage({
               <div className="flex items-center gap-1.5">
                 <Info className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                 <span>
-                  VWAP Source: <strong className="font-mono text-slate-700">(O+C)/2</strong> • Algo evaluates strictly on closed <strong>1m</strong> candles regardless of chart TF ({timeframe}m).
+                  100% Live Kotak Feed (In-Memory • No DB candle storage) • VWAP: <strong className="font-mono text-slate-700">(O+C)/2</strong> • Intraday Auto SqOff: <strong>3:15 PM IST</strong>.
                 </span>
               </div>
               <div className="font-mono text-[10px] text-slate-400">
                 {chartData?.data_stats && (
-                  <>Live: {chartData.data_stats.recorded_1m_bars}m • Calibrated: {chartData.data_stats.estimated_1m_bars}m {lastUpdated ? `• ${lastUpdated}` : ''}</>
+                  <>Live Broker 1m Bars: {chartData.data_stats.recorded_1m_bars}m {lastUpdated ? `• ${lastUpdated}` : ''}</>
                 )}
               </div>
             </div>
@@ -1140,7 +1157,7 @@ export default function StraddleAlgoPage({
                   </div>
                 </div>
                 <div className="text-[10px] text-slate-500">
-                  Entry/Re-entry: 1st close &lt; VWAP + 2nd candle RED &amp; completely &lt; VWAP (High &lt; VWAP) • Exit: 2 closes &gt; VWAP
+                  Entry/Re-entry: 1st close &lt; VWAP + 2nd candle RED &amp; completely &lt; VWAP (High &lt; VWAP) • Exit: 2 closes &gt; VWAP • Intraday Auto SqOff &amp; Cutoff: <strong>3:15 PM IST</strong>
                 </div>
               </div>
             </div>
@@ -1264,39 +1281,76 @@ export default function StraddleAlgoPage({
                 </div>
               )}
 
-              {/* Tab 2: Paper Trade Ledger (Ongoing & Completed Entries/Exits + PnL) */}
-              {rightTab === 'TRADES' && (
-                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-                  {/* P&L Summary Strip */}
-                  <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-2 rounded-xl text-center text-[10px] font-mono">
-                    <div>
-                      <span className="text-slate-500 block font-sans">Realized</span>
-                      <strong className={currentPnlSummary.realized >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                        {currentPnlSummary.realized >= 0 ? '+' : ''}₹{currentPnlSummary.realized.toFixed(0)}
-                      </strong>
+              {/* Tab 2: Paper Trade Ledger (Combined Day P&L & Ongoing/Completed Trades) */}
+              {rightTab === 'TRADES' && (() => {
+                const tradesList = tradesScope === 'ALL' ? allTodayTrades : displayedTrades;
+                return (
+                <div className="space-y-2 max-h-[410px] overflow-y-auto pr-1">
+                  {/* Combined Day P&L Strip (All Trades Taken Today) */}
+                  <div className="bg-slate-900 text-white p-2.5 rounded-xl space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-bold uppercase tracking-wider text-slate-300">Combined Day P&amp;L (NIFTY + SENSEX)</span>
+                      <span className="font-mono text-slate-300">{combinedPnlSummary.trades_count} Trades</span>
                     </div>
-                    <div>
-                      <span className="text-slate-500 block font-sans">Unrealized</span>
-                      <strong className={currentPnlSummary.unrealized >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                        {currentPnlSummary.unrealized >= 0 ? '+' : ''}₹{currentPnlSummary.unrealized.toFixed(0)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block font-sans">Net P&L</span>
-                      <strong className={currentPnlSummary.total >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                        {currentPnlSummary.total >= 0 ? '+' : ''}₹{currentPnlSummary.total.toFixed(0)}
-                      </strong>
+                    <div className="grid grid-cols-3 gap-1.5 text-center text-[10px] font-mono">
+                      <div className="bg-white/5 rounded-lg py-1">
+                        <span className="text-slate-400 block font-sans">Realized</span>
+                        <strong className={combinedPnlSummary.realized >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {combinedPnlSummary.realized >= 0 ? '+' : ''}₹{combinedPnlSummary.realized.toFixed(0)}
+                        </strong>
+                      </div>
+                      <div className="bg-white/5 rounded-lg py-1">
+                        <span className="text-slate-400 block font-sans">Unrealized</span>
+                        <strong className={combinedPnlSummary.unrealized >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {combinedPnlSummary.unrealized >= 0 ? '+' : ''}₹{combinedPnlSummary.unrealized.toFixed(0)}
+                        </strong>
+                      </div>
+                      <div className="bg-white/10 rounded-lg py-1">
+                        <span className="text-slate-300 block font-sans">Day Total</span>
+                        <strong className={combinedPnlSummary.total >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                          {combinedPnlSummary.total >= 0 ? '+' : ''}₹{combinedPnlSummary.total.toFixed(2)}
+                        </strong>
+                      </div>
                     </div>
                   </div>
 
-                  {displayedTrades.length === 0 ? (
+                  {/* Scope Toggle: All Today vs Selected Underlying */}
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
+                    <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 w-full">
+                      <button
+                        type="button"
+                        onClick={() => setTradesScope('ALL')}
+                        className={`flex-1 py-1 rounded-md cursor-pointer transition-all ${
+                          tradesScope === 'ALL' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                        }`}
+                      >
+                        All Today ({allTodayTrades.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTradesScope('SELECTED')}
+                        className={`flex-1 py-1 rounded-md cursor-pointer transition-all ${
+                          tradesScope === 'SELECTED' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                        }`}
+                      >
+                        {underlying} ({displayedTrades.length}) • {currentPnlSummary.total >= 0 ? '+' : ''}₹{currentPnlSummary.total.toFixed(0)}
+                      </button>
+                    </div>
+                  </div>
+
+                  {tradesList.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-400 font-medium">
-                      No {underlying} paper trades placed yet today.
+                      No paper trades placed yet today.
                     </div>
                   ) : (
-                    displayedTrades.map((t) => {
+                    tradesList.map((t) => {
                       const isClosed = t.status === 'CLOSED';
-                      const curLiveP = (!isClosed && liveStraddleLtp > 0) ? Number(liveStraddleLtp) : Number(t.current_straddle_price || t.entry_straddle_price);
+                      const wsLegLtp = straddleLive?.[t.underlying]?.straddle_ltp;
+                      const curLiveP = (!isClosed && wsLegLtp > 0)
+                        ? Number(wsLegLtp)
+                        : ((!isClosed && t.underlying === underlying && liveStraddleLtp > 0)
+                          ? Number(liveStraddleLtp)
+                          : Number(t.current_straddle_price || t.entry_straddle_price));
                       const pnl = isClosed
                         ? Number(t.realized_pnl || 0)
                         : ((t.side === 'SELL' ? (Number(t.entry_straddle_price) - curLiveP) : (curLiveP - Number(t.entry_straddle_price))) * Number(t.quantity || 0));
@@ -1355,7 +1409,8 @@ export default function StraddleAlgoPage({
                     })
                   )}
                 </div>
-              )}
+                );
+              })()}
 
             </div>
           </div>

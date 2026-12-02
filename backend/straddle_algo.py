@@ -1,10 +1,8 @@
 import asyncio
 import logging
-import math
 import threading
 import time
-import requests
-from datetime import datetime, date, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 try:
@@ -18,66 +16,30 @@ from backend.database import get_db
 logger = logging.getLogger("straddle_algo")
 
 
-def _norm_cdf(x: float) -> float:
-    return (1.0 + math.erf(x / math.sqrt(2.0))) / 2.0
-
-
-def _bs_price(spot: float, strike: float, t_years: float, vol: float, is_call: bool, r: float = 0.07) -> float:
-    if spot <= 0 or strike <= 0:
-        return 0.0
-    if t_years <= 1e-6 or vol <= 1e-6:
-        return max(0.0, spot - strike if is_call else strike - spot)
-    sqrt_t = math.sqrt(t_years)
-    d1 = (math.log(spot / strike) + (r + 0.5 * vol * vol) * t_years) / (vol * sqrt_t)
-    d2 = d1 - vol * sqrt_t
-    if is_call:
-        return max(0.05, spot * _norm_cdf(d1) - strike * math.exp(-r * t_years) * _norm_cdf(d2))
-    else:
-        return max(0.05, strike * math.exp(-r * t_years) * _norm_cdf(-d2) - spot * _norm_cdf(-d1))
-
-
-def _solve_iv(market_price: float, spot: float, strike: float, t_years: float, is_call: bool, r: float = 0.07) -> float:
-    intrinsic = max(0.0, spot - strike if is_call else strike - spot)
-    if market_price <= intrinsic + 0.5 or spot <= 0 or strike <= 0 or t_years <= 1e-6:
-        return 0.14
-    low, high = 0.04, 2.50
-    mid = 0.14
-    for _ in range(24):
-        mid = (low + high) / 2.0
-        p = _bs_price(spot, strike, t_years, mid, is_call, r)
-        if abs(p - market_price) < 0.05:
-            return mid
-        if p < market_price:
-            low = mid
-        else:
-            high = mid
-    return max(0.05, min(2.0, mid))
-
-
 class StraddleAlgoService:
     _instance = None
 
     def __init__(self):
         self.is_running = False
-        # Short in-memory cache for external Yahoo Finance 1m index series
-        self._index_cache: Dict[str, Tuple[float, Dict[str, List[Dict[str, Any]]]]] = {}
-        self._vol_profile_cache: Tuple[float, Dict[str, int]] = (0.0, {})
+        # Pure in-memory live 1m broker candles: {(underlying, expiry_code, strike): {candle_ts: bar_dict}}
+        self._mem_candles: Dict[Tuple[str, str, float], Dict[int, Dict[str, Any]]] = {}
+        # Short in-memory index/option quote cache to avoid duplicate broker hits on UI switches
+        self._index_quote_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._opt_quote_cache: Dict[Tuple[str, str, float], Tuple[float, Dict[str, Any]]] = {}
         # Track previous cumulative broker last_volume per token to compute per-minute traded volume deltas
         self._last_broker_vol: Dict[str, int] = {}
-        # Active minute candle accumulators {(underlying, expiry, strike): {...}}
-        self._live_bars: Dict[Tuple[str, str, float], Dict[str, Any]] = {}
-        # Locks per underlying to make 1m close evaluation + manual trades strictly atomic
+        # Locks per underlying to make 1m close evaluation, 15:15 cutoff & manual trades strictly atomic
         self._algo_locks: Dict[str, threading.Lock] = {
             "NIFTY": threading.Lock(),
             "SENSEX": threading.Lock()
         }
         # Cached VWAP baseline sums prior to the active minute for instant 1s live WS VWAP calculation
         self._vwap_bases: Dict[str, Dict[str, Any]] = {}
-        # Frozen past estimated 1m bars so morning/prev-day VWAP never shifts retroactively on live ticks
-        self._frozen_est_bars: Dict[Tuple[str, str, float, str, int], Dict[str, Any]] = {}
-        # Latest live WebSocket snapshot payload per underlying (read every 0.5s by MarketEngine WS loop)
+        # Latest live WebSocket snapshot payload per underlying (+ COMBINED summary)
         self._live_ws_snapshot: Dict[str, Dict[str, Any]] = {}
         self._last_eval_wall: float = 0.0
+        # Ensure zero stale option candles remain stored on disk
+        self._purge_stored_option_candles()
 
     @classmethod
     def get_instance(cls) -> "StraddleAlgoService":
@@ -85,217 +47,293 @@ class StraddleAlgoService:
             cls._instance = cls()
         return cls._instance
 
-    def _fetch_yahoo_1m_sessions(self, symbol: str) -> Dict[str, List[Dict[str, Any]]]:
-        """Fetches up to 7 calendar days of 1-minute bars from Yahoo Finance grouped by IST date."""
-        now_ts = time.time()
-        cached = self._index_cache.get(symbol)
-        if cached and (now_ts - cached[0]) < 15.0:
+    def _purge_stored_option_candles(self):
+        """Ensures no stale option OHLCV candles remain stored in SQLite (pure live broker RAM mode)."""
+        try:
+            with get_db() as conn:
+                conn.execute("DELETE FROM straddle_candles")
+                conn.commit()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _today_bounds_ist(now_ist: Optional[datetime] = None) -> Tuple[str, int, int]:
+        dt = now_ist or datetime.now(IST)
+        today_str = dt.strftime("%Y-%m-%d")
+        day_start_ts = int(dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        cutoff_1515_ts = int(dt.replace(hour=15, minute=15, second=0, microsecond=0).timestamp())
+        return today_str, day_start_ts, cutoff_1515_ts
+
+    def _get_live_index_quote(self, underlying: str, user_id: int = 1) -> Dict[str, Any]:
+        """Fetches live index spot & 09:15 Open directly from Kotak Neo Quotes API (cached 3s)."""
+        from backend.kotak_service import KotakNeoManager
+        from backend.market_engine import market_engine
+
+        u = underlying.upper()
+        is_sensex = (u == "SENSEX")
+        now_t = time.time()
+
+        cached = self._index_quote_cache.get(u)
+        if cached and (now_t - cached[0]) < 3.0:
             return cached[1]
 
-        sessions: Dict[str, List[Dict[str, Any]]] = {}
-        try:
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=7d"
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=7)
-            if r.status_code == 200:
-                payload = r.json()
-                results = payload.get("chart", {}).get("result") or []
-                if results:
-                    res0 = results[0]
-                    timestamps = res0.get("timestamp") or []
-                    quotes = (res0.get("indicators", {}).get("quote") or [{}])[0]
-                    opens = quotes.get("open") or []
-                    highs = quotes.get("high") or []
-                    lows = quotes.get("low") or []
-                    closes = quotes.get("close") or []
-                    vols = quotes.get("volume") or []
+        sym_key = "SENSEX" if is_sensex else "Nifty 50"
+        seg = "bse_cm" if is_sensex else "nse_cm"
 
-                    last_valid_c = None
-                    for i, ts in enumerate(timestamps):
-                        if ts is None:
-                            continue
-                        dt_ist = datetime.fromtimestamp(ts, tz=IST)
-                        hhmm = dt_ist.hour * 100 + dt_ist.minute
-                        if hhmm < 915 or hhmm > 1529:
-                            continue
+        spot_val = market_engine.sensex_spot if is_sensex else market_engine.nifty_spot
+        open_val = market_engine.sensex_open if is_sensex else market_engine.nifty_open
+        prev_val = market_engine.sensex_prev_close if is_sensex else market_engine.nifty_prev_close
 
-                        c = closes[i] if i < len(closes) else None
-                        o = opens[i] if i < len(opens) else None
-                        h = highs[i] if i < len(highs) else None
-                        l = lows[i] if i < len(lows) else None
-                        v = vols[i] if i < len(vols) and vols[i] is not None else 0
+        mgr = KotakNeoManager.get_instance(user_id)
+        if mgr.is_connected or mgr.consumer_key:
+            try:
+                quotes = mgr.get_batch_quotes([{"segment": seg, "token": sym_key, "symbol": sym_key}])
+                q = quotes.get(sym_key) or quotes.get(f"{sym_key}-IN") or {}
+                if q.get("ltp") and float(q["ltp"]) > 0:
+                    spot_val = float(q["ltp"])
+                    if q.get("open") and float(q["open"]) > 0:
+                        open_val = float(q["open"])
+                    if q.get("prev_close") and float(q["prev_close"]) > 0:
+                        prev_val = float(q["prev_close"])
+                    if is_sensex:
+                        market_engine.sensex_spot = spot_val
+                        if open_val:
+                            market_engine.sensex_open = open_val
+                        if prev_val:
+                            market_engine.sensex_prev_close = prev_val
+                    else:
+                        market_engine.nifty_spot = spot_val
+                        if open_val:
+                            market_engine.nifty_open = open_val
+                        if prev_val:
+                            market_engine.nifty_prev_close = prev_val
+            except Exception as e:
+                logger.warning(f"Live Kotak index quote error for {u}: {e}")
 
-                        if c is None:
-                            c = o if o is not None else last_valid_c
-                        if c is None or c <= 0:
-                            continue
-                        o = o if (o is not None and o > 0) else c
-                        h = h if (h is not None and h > 0) else max(o, c)
-                        l = l if (l is not None and l > 0) else min(o, c)
-                        last_valid_c = c
+        res = {
+            "spot": float(spot_val or 0.0),
+            "open_915": float(open_val or spot_val or 0.0),
+            "prev_close": float(prev_val or 0.0)
+        }
+        if res["spot"] > 0 or res["open_915"] > 0:
+            self._index_quote_cache[u] = (now_t, res)
+        return res
 
-                        # Align timestamp cleanly to minute boundary
-                        minute_dt = dt_ist.replace(second=0, microsecond=0)
-                        minute_ts = int(minute_dt.timestamp())
-                        date_str = minute_dt.strftime("%Y-%m-%d")
-
-                        sessions.setdefault(date_str, {})
-                        # Deduplicate by minute_ts keeping latest valid values
-                        sessions[date_str][minute_ts] = {
-                            "ts": minute_ts,
-                            "date": date_str,
-                            "hhmm": minute_dt.strftime("%H:%M"),
-                            "open": float(o),
-                            "high": float(max(o, h, c)),
-                            "low": float(min(o, l, c)),
-                            "close": float(c),
-                            "volume": int(v)
-                        }
-
-            # Convert per-day dicts into sorted lists
-            normalized: Dict[str, List[Dict[str, Any]]] = {}
-            for d_str in sorted(sessions.keys()):
-                bars_sorted = [sessions[d_str][t] for t in sorted(sessions[d_str].keys())]
-                if len(bars_sorted) >= 1:
-                    normalized[d_str] = bars_sorted
-
-            if normalized:
-                self._index_cache[symbol] = (now_ts, normalized)
-                return normalized
-        except Exception as e:
-            logger.warning(f"Yahoo 1m fetch error for {symbol}: {e}")
-
-        return cached[1] if cached else {}
-
-    def _fetch_nse_volume_profile(self) -> Dict[str, int]:
-        """Fetches genuine NSE 1-minute intraday volume profile (via NIFTYBEES.NS) keyed by 'YYYY-MM-DD HH:MM'."""
-        now_ts = time.time()
-        if self._vol_profile_cache[1] and (now_ts - self._vol_profile_cache[0]) < 60.0:
-            return self._vol_profile_cache[1]
-
-        vol_map: Dict[str, int] = {}
-        try:
-            url = "https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=1m&range=7d"
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
-            if r.status_code == 200:
-                results = r.json().get("chart", {}).get("result") or []
-                if results:
-                    ts_list = results[0].get("timestamp") or []
-                    vols = ((results[0].get("indicators", {}).get("quote") or [{}])[0]).get("volume") or []
-                    for i, ts in enumerate(ts_list):
-                        if ts is None:
-                            continue
-                        dt_ist = datetime.fromtimestamp(ts, tz=IST)
-                        v = int(vols[i]) if (i < len(vols) and vols[i] is not None) else 0
-                        if v > 0:
-                            vol_map[dt_ist.strftime("%Y-%m-%d %H:%M")] = v
-            if vol_map:
-                self._vol_profile_cache = (now_ts, vol_map)
-        except Exception as e:
-            logger.debug(f"Volume profile fetch skipped: {e}")
-        return vol_map
-
-    def _get_live_batch_option_quotes(self, user_id: int, ce_inst, pe_inst) -> Dict[str, Dict[str, Any]]:
+    def _get_live_batch_option_quotes(self, user_id: int, ce_inst, pe_inst, cache_key: Optional[Tuple[str, str, float]] = None) -> Dict[str, Dict[str, Any]]:
         from backend.kotak_service import KotakNeoManager
+
+        now_t = time.time()
+        if cache_key:
+            c = self._opt_quote_cache.get(cache_key)
+            if c and (now_t - c[0]) < 2.0:
+                return c[1]
+
         manager = KotakNeoManager.get_instance(user_id)
         if (not manager.is_connected and not manager.consumer_key) or not ce_inst or not pe_inst:
             return {}
         try:
-            return manager.get_batch_quotes([
+            q = manager.get_batch_quotes([
                 {"segment": ce_inst.exchange_segment, "token": ce_inst.token, "symbol": ce_inst.trading_symbol},
                 {"segment": pe_inst.exchange_segment, "token": pe_inst.token, "symbol": pe_inst.trading_symbol},
             ])
+            if cache_key and q:
+                self._opt_quote_cache[cache_key] = (now_t, q)
+            return q
         except Exception as e:
-            logger.debug(f"Batch option quote error in straddle algo: {e}")
+            logger.warning(f"Batch option quote error in straddle algo: {e}")
             return {}
 
-    def _load_recorded_candles(self, underlying: str, expiry_code: str, strike: float, dates: List[str]) -> Dict[int, Dict[str, Any]]:
-        if not dates:
-            return {}
-        placeholders = ",".join("?" for _ in dates)
-        query = f"""
-            SELECT * FROM straddle_candles
-            WHERE underlying = ? AND expiry_code = ? AND strike = ?
-              AND candle_date IN ({placeholders})
-            ORDER BY candle_ts ASC
-        """
-        rows_map: Dict[int, Dict[str, Any]] = {}
-        try:
-            with get_db() as conn:
-                cur = conn.cursor()
-                cur.execute(query, [underlying, expiry_code, float(strike), *dates])
-                for r in cur.fetchall():
-                    d = dict(r)
-                    rows_map[int(d["candle_ts"])] = d
-        except Exception as e:
-            logger.warning(f"Error reading straddle_candles: {e}")
-        return rows_map
+    def _record_tick_in_memory(
+        self,
+        u: str,
+        exp_code: str,
+        atm_strike: float,
+        candle_ts: int,
+        date_str: str,
+        ce_q: Dict[str, Any],
+        pe_q: Dict[str, Any],
+        ce_token: str,
+        pe_token: str,
+        spot_live: float
+    ) -> Optional[Dict[str, Any]]:
+        """Updates the pure in-memory 1-minute OHLCV bar from a live Kotak quote snapshot."""
+        ce_ltp = float(ce_q.get("ltp") or 0.0)
+        pe_ltp = float(pe_q.get("ltp") or 0.0)
+        if ce_ltp <= 0 or pe_ltp <= 0:
+            return None
 
-    def _upsert_recorded_candle(self, row: Dict[str, Any]):
-        try:
-            with get_db() as conn:
-                conn.execute("""
-                    INSERT INTO straddle_candles (
-                        underlying, expiry_code, strike, candle_ts, candle_date,
-                        ce_open, ce_high, ce_low, ce_close, ce_vol,
-                        pe_open, pe_high, pe_low, pe_close, pe_vol,
-                        straddle_open, straddle_high, straddle_low, straddle_close, straddle_vol,
-                        spot_open, spot_close, source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(underlying, expiry_code, strike, candle_ts) DO UPDATE SET
-                        ce_high = MAX(COALESCE(ce_high, 0), COALESCE(excluded.ce_high, 0)),
-                        ce_low = MIN(COALESCE(ce_low, 999999), COALESCE(excluded.ce_low, 999999)),
-                        ce_close = excluded.ce_close,
-                        ce_vol = MAX(ce_vol, excluded.ce_vol),
-                        pe_high = MAX(COALESCE(pe_high, 0), COALESCE(excluded.pe_high, 0)),
-                        pe_low = MIN(COALESCE(pe_low, 999999), COALESCE(excluded.pe_low, 999999)),
-                        pe_close = excluded.pe_close,
-                        pe_vol = MAX(pe_vol, excluded.pe_vol),
-                        straddle_high = MAX(straddle_high, excluded.straddle_high),
-                        straddle_low = MIN(straddle_low, excluded.straddle_low),
-                        straddle_close = excluded.straddle_close,
-                        straddle_vol = MAX(straddle_vol, excluded.straddle_vol),
-                        spot_close = excluded.spot_close,
-                        source = excluded.source
-                """, (
-                    row["underlying"], row["expiry_code"], float(row["strike"]), int(row["candle_ts"]), row["candle_date"],
-                    row["ce_open"], row["ce_high"], row["ce_low"], row["ce_close"], int(row["ce_vol"]),
-                    row["pe_open"], row["pe_high"], row["pe_low"], row["pe_close"], int(row["pe_vol"]),
-                    row["straddle_open"], row["straddle_high"], row["straddle_low"], row["straddle_close"], int(row["straddle_vol"]),
-                    row["spot_open"], row["spot_close"], row.get("source", "LIVE_RECORDER")
-                ))
-                conn.commit()
-        except Exception as e:
-            logger.debug(f"Error upserting straddle_candle: {e}")
+        ce_cum_v = int(ce_q.get("volume") or 0)
+        pe_cum_v = int(pe_q.get("volume") or 0)
+        prev_ce_v = self._last_broker_vol.get(str(ce_token), ce_cum_v)
+        prev_pe_v = self._last_broker_vol.get(str(pe_token), pe_cum_v)
+        self._last_broker_vol[str(ce_token)] = ce_cum_v
+        self._last_broker_vol[str(pe_token)] = pe_cum_v
+
+        ce_v_delta = max(0, ce_cum_v - prev_ce_v)
+        pe_v_delta = max(0, pe_cum_v - prev_pe_v)
+        ce_atp = float(ce_q.get("avg_cost") or 0.0)
+        pe_atp = float(pe_q.get("avg_cost") or 0.0)
+        broker_atp = round(ce_atp + pe_atp, 2) if (ce_atp > 0 and pe_atp > 0) else 0.0
+
+        key = (u, exp_code, float(atm_strike))
+        series = self._mem_candles.setdefault(key, {})
+
+        # Keep at most last 2 trading sessions (760 1m bars) in RAM to bound memory cleanly
+        if len(series) > 800:
+            oldest_keys = sorted(series.keys())[:len(series) - 760]
+            for ok in oldest_keys:
+                series.pop(ok, None)
+
+        strad_ltp = round(ce_ltp + pe_ltp, 2)
+        cur_bar = series.get(candle_ts)
+
+        if cur_bar is None:
+            cur_bar = {
+                "underlying": u,
+                "expiry_code": exp_code,
+                "strike": float(atm_strike),
+                "candle_ts": int(candle_ts),
+                "candle_date": date_str,
+                "ce_open": ce_ltp, "ce_high": ce_ltp, "ce_low": ce_ltp, "ce_close": ce_ltp,
+                "ce_vol": max(1, ce_v_delta),
+                "pe_open": pe_ltp, "pe_high": pe_ltp, "pe_low": pe_ltp, "pe_close": pe_ltp,
+                "pe_vol": max(1, pe_v_delta),
+                "straddle_open": strad_ltp, "straddle_high": strad_ltp,
+                "straddle_low": strad_ltp, "straddle_close": strad_ltp,
+                "straddle_vol": max(2, ce_v_delta + pe_v_delta),
+                "ce_atp": ce_atp,
+                "pe_atp": pe_atp,
+                "broker_atp": broker_atp,
+                "spot_open": spot_live,
+                "spot_close": spot_live,
+                "source": "KOTAK_LIVE"
+            }
+            series[candle_ts] = cur_bar
+        else:
+            cur_bar["ce_high"] = max(cur_bar["ce_high"], ce_ltp)
+            cur_bar["ce_low"] = min(cur_bar["ce_low"], ce_ltp)
+            cur_bar["ce_close"] = ce_ltp
+            cur_bar["ce_vol"] += ce_v_delta
+            cur_bar["pe_high"] = max(cur_bar["pe_high"], pe_ltp)
+            cur_bar["pe_low"] = min(cur_bar["pe_low"], pe_ltp)
+            cur_bar["pe_close"] = pe_ltp
+            cur_bar["pe_vol"] += pe_v_delta
+            cur_bar["straddle_high"] = max(cur_bar["straddle_high"], strad_ltp)
+            cur_bar["straddle_low"] = min(cur_bar["straddle_low"], strad_ltp)
+            cur_bar["straddle_close"] = strad_ltp
+            cur_bar["straddle_vol"] += (ce_v_delta + pe_v_delta)
+            cur_bar["ce_atp"] = ce_atp or cur_bar.get("ce_atp", 0.0)
+            cur_bar["pe_atp"] = pe_atp or cur_bar.get("pe_atp", 0.0)
+            if broker_atp > 0:
+                cur_bar["broker_atp"] = broker_atp
+            cur_bar["spot_close"] = spot_live
+
+        return cur_bar
 
     def get_live_ws_snapshot(self) -> Dict[str, Any]:
         """Returns lightweight O(1) dictionary snapshot for WebSocket MARKET_TICK broadcasts."""
         return dict(self._live_ws_snapshot)
 
-    def _refresh_ws_meta(self, underlying: str, cur_bar: Optional[Dict[str, Any]] = None, ce_ltp: float = 0.0, pe_ltp: float = 0.0):
-        """Updates self._live_ws_snapshot[underlying] with live ticks, VWAPs, and latest trade/log IDs."""
+    def _compute_today_pnl_and_trades(
+        self,
+        now_ist: Optional[datetime] = None,
+        live_ltp_map: Optional[Dict[str, Tuple[float, float, float]]] = None
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+        """
+        Computes today's Realized, Unrealized, and Total Day P&L for NIFTY, SENSEX, and COMBINED (NIFTY + SENSEX).
+        """
+        _, today_start_ts, _ = self._today_bounds_ist(now_ist)
+        with get_db() as conn:
+            rows = conn.execute("""
+                SELECT * FROM straddle_algo_trades
+                WHERE entry_ts >= ? OR status = 'OPEN'
+                ORDER BY id DESC LIMIT 200
+            """, (today_start_ts,)).fetchall()
+            all_today = [dict(r) for r in rows]
+
+        summary: Dict[str, Dict[str, Any]] = {
+            "NIFTY": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0},
+            "SENSEX": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0},
+            "COMBINED": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0}
+        }
+        by_sym: Dict[str, List[Dict[str, Any]]] = {"NIFTY": [], "SENSEX": []}
+
+        for t in all_today:
+            sym = (t.get("underlying") or "").upper()
+            if sym not in summary:
+                continue
+            summary[sym]["trades_count"] += 1
+            summary["COMBINED"]["trades_count"] += 1
+
+            if t["status"] == "OPEN":
+                summary[sym]["open_count"] += 1
+                summary["COMBINED"]["open_count"] += 1
+
+                cur_triple = (live_ltp_map or {}).get(sym)
+                if cur_triple and cur_triple[2] > 0:
+                    cur_ce, cur_pe, cur_strad = cur_triple
+                else:
+                    snap = self._live_ws_snapshot.get(sym, {})
+                    cur_strad = float(snap.get("straddle_ltp") or t["entry_straddle_price"] or 0.0)
+                    cur_ce = float(snap.get("ce_ltp") or t["entry_ce_price"] or 0.0)
+                    cur_pe = float(snap.get("pe_ltp") or t["entry_pe_price"] or 0.0)
+
+                en_p = float(t["entry_straddle_price"] or 0.0)
+                qty = int(t["quantity"] or 0)
+                is_short = (t["side"] == "SELL")
+                unr = round(((en_p - cur_strad) if is_short else (cur_strad - en_p)) * qty, 2)
+                t["current_straddle_price"] = round(cur_strad, 2)
+                t["current_ce_price"] = round(cur_ce, 2)
+                t["current_pe_price"] = round(cur_pe, 2)
+                t["unrealized_pnl"] = unr
+                summary[sym]["unrealized"] = round(summary[sym]["unrealized"] + unr, 2)
+                summary["COMBINED"]["unrealized"] = round(summary["COMBINED"]["unrealized"] + unr, 2)
+            else:
+                rp = float(t.get("realized_pnl") or 0.0)
+                t["unrealized_pnl"] = 0.0
+                summary[sym]["realized"] = round(summary[sym]["realized"] + rp, 2)
+                summary["COMBINED"]["realized"] = round(summary["COMBINED"]["realized"] + rp, 2)
+
+            by_sym[sym].append(t)
+
+        for key in ("NIFTY", "SENSEX", "COMBINED"):
+            summary[key]["total"] = round(summary[key]["realized"] + summary[key]["unrealized"], 2)
+
+        return summary, by_sym, all_today
+
+    def _refresh_ws_meta(
+        self,
+        underlying: str,
+        cur_bar: Optional[Dict[str, Any]] = None,
+        ce_ltp: float = 0.0,
+        pe_ltp: float = 0.0
+    ):
+        """Updates self._live_ws_snapshot[underlying] and COMBINED day P&L snapshot."""
         u = underlying.upper()
+        _, today_start_ts, _ = self._today_bounds_ist()
         try:
             with get_db() as conn:
                 cfg_row = conn.execute("SELECT * FROM straddle_algo_config WHERE underlying = ?", (u,)).fetchone()
                 cfg = dict(cfg_row) if cfg_row else {}
                 last_log = conn.execute("SELECT MAX(id) FROM straddle_algo_logs WHERE underlying = ?", (u,)).fetchone()
                 last_trd = conn.execute("SELECT MAX(id) FROM straddle_algo_trades WHERE underlying = ?", (u,)).fetchone()
-                open_trd = conn.execute("SELECT id, side, entry_straddle_price, quantity FROM straddle_algo_trades WHERE underlying = ? AND status = 'OPEN' ORDER BY id DESC LIMIT 1", (u,)).fetchone()
-                closed_pnl_row = conn.execute("SELECT COALESCE(SUM(realized_pnl), 0) FROM straddle_algo_trades WHERE underlying = ? AND status = 'CLOSED'", (u,)).fetchone()
         except Exception:
             cfg = {}
-            last_log = last_trd = open_trd = closed_pnl_row = None
+            last_log = last_trd = None
 
         last_log_id = int(last_log[0] or 0) if last_log else 0
         last_trade_id = int(last_trd[0] or 0) if last_trd else 0
-        realized = round(float(closed_pnl_row[0] or 0.0), 2) if closed_pnl_row else 0.0
 
         strad_ltp = round(ce_ltp + pe_ltp, 2) if (ce_ltp > 0 and pe_ltp > 0) else (float(cur_bar["straddle_close"]) if cur_bar else 0.0)
-        unrealized = 0.0
-        if open_trd and strad_ltp > 0:
-            en_p = float(open_trd["entry_straddle_price"] or 0.0)
-            qty = int(open_trd["quantity"] or 0)
-            unrealized = round(((en_p - strad_ltp) if open_trd["side"] == "SELL" else (strad_ltp - en_p)) * qty, 2)
+
+        prev_snap = self._live_ws_snapshot.get(u, {})
+        eff_ce = round(ce_ltp, 2) if ce_ltp > 0 else float(prev_snap.get("ce_ltp") or 0.0)
+        eff_pe = round(pe_ltp, 2) if pe_ltp > 0 else float(prev_snap.get("pe_ltp") or 0.0)
+        eff_strad = strad_ltp or float(prev_snap.get("straddle_ltp") or 0.0)
+
+        summary, _, _ = self._compute_today_pnl_and_trades(
+            live_ltp_map={u: (eff_ce, eff_pe, eff_strad)} if eff_strad > 0 else None
+        )
 
         # Compute instant live curr_day_vwap and prev_day_vwap using cached base sums + active bar
         curr_vwap = None
@@ -315,16 +353,19 @@ class StraddleAlgoService:
                 p_pv = base["prev_pv_total"] + oc2 * vol
                 p_v = base["prev_vol_total"] + vol
             curr_vwap = round(c_pv / c_v, 2) if c_v > 0 else round(oc2, 2)
-            prev_vwap = round(p_pv / p_v, 2) if p_v > 0 else round(oc2, 2)
+            if base.get("has_prev_bars"):
+                prev_vwap = round(p_pv / p_v, 2) if p_v > 0 else round(oc2, 2)
 
-        prev_snap = self._live_ws_snapshot.get(u, {})
+        broker_atp = float(cur_bar.get("broker_atp") or 0.0) if cur_bar else float(prev_snap.get("broker_atp") or 0.0)
+
         self._live_ws_snapshot[u] = {
             "underlying": u,
             "expiry_code": cur_bar["expiry_code"] if cur_bar else prev_snap.get("expiry_code", ""),
             "atm_strike": int(cur_bar["strike"]) if cur_bar else prev_snap.get("atm_strike", 0),
-            "ce_ltp": round(ce_ltp, 2) if ce_ltp > 0 else prev_snap.get("ce_ltp", 0.0),
-            "pe_ltp": round(pe_ltp, 2) if pe_ltp > 0 else prev_snap.get("pe_ltp", 0.0),
-            "straddle_ltp": strad_ltp or prev_snap.get("straddle_ltp", 0.0),
+            "ce_ltp": eff_ce,
+            "pe_ltp": eff_pe,
+            "straddle_ltp": eff_strad,
+            "broker_atp": broker_atp,
             "curr_day_vwap": curr_vwap if curr_vwap is not None else prev_snap.get("curr_day_vwap"),
             "prev_day_vwap": prev_vwap if prev_vwap is not None else prev_snap.get("prev_day_vwap"),
             "live_bar": {
@@ -339,30 +380,118 @@ class StraddleAlgoService:
                 "spot_close": float(cur_bar.get("spot_close") or 0.0)
             } if cur_bar else prev_snap.get("live_bar"),
             "config": cfg,
-            "pnl": {
-                "realized": realized,
-                "unrealized": unrealized,
-                "total": round(realized + unrealized, 2)
-            },
+            "pnl": summary[u],
             "last_log_id": last_log_id,
             "last_trade_id": last_trade_id,
             "updated_at": time.time()
         }
+        self._live_ws_snapshot["COMBINED"] = summary["COMBINED"]
+
+    def enforce_intraday_cutoff_for_underlying(self, underlying: str, live_ce: float = 0.0, live_pe: float = 0.0):
+        """
+        Enforces strict intraday rules:
+        - Auto-closes ANY open trade (AUTO or MANUAL) from today at/after 15:15 IST,
+          or any stale open trade from a previous calendar day.
+        """
+        u = underlying.upper()
+        now_ist = datetime.now(IST)
+        hhmm = now_ist.hour * 100 + now_ist.minute
+        is_weekday = now_ist.weekday() < 5
+        today_str, today_start_ts, _ = self._today_bounds_ist(now_ist)
+
+        lock = self._algo_locks.get(u)
+        if not lock:
+            return
+
+        with lock:
+            open_trade = self._get_open_trade(u)
+            if not open_trade:
+                return
+
+            entry_ts = int(open_trade.get("entry_ts") or 0)
+            is_stale_prev_day = entry_ts < today_start_ts
+            is_today_eod = is_weekday and hhmm >= 1515
+
+            if not (is_stale_prev_day or is_today_eod):
+                return
+
+            # Resolve exit price from live Kotak quotes if not supplied
+            ce_px, pe_px = live_ce, live_pe
+            if ce_px <= 0 or pe_px <= 0:
+                try:
+                    from backend.instrument_master import InstrumentMaster
+                    master = InstrumentMaster.get_instance()
+                    exp_code = open_trade["expiry_code"]
+                    strike = float(open_trade["strike"])
+                    ce_inst = master.resolve_option(strike, "CE", exp_code, underlying=u)
+                    pe_inst = master.resolve_option(strike, "PE", exp_code, underlying=u)
+                    if ce_inst and pe_inst:
+                        q = self._get_live_batch_option_quotes(1, ce_inst, pe_inst, cache_key=(u, exp_code, strike))
+                        ce_q = q.get(str(ce_inst.token)) or q.get(ce_inst.trading_symbol) or {}
+                        pe_q = q.get(str(pe_inst.token)) or q.get(pe_inst.trading_symbol) or {}
+                        ce_px = float(ce_q.get("ltp") or ce_px)
+                        pe_px = float(pe_q.get("ltp") or pe_px)
+                except Exception:
+                    pass
+
+            if ce_px <= 0:
+                ce_px = float(open_trade.get("entry_ce_price") or 0.0)
+            if pe_px <= 0:
+                pe_px = float(open_trade.get("entry_pe_price") or 0.0)
+
+            exit_strad = round(ce_px + pe_px, 2)
+            entry_p = float(open_trade["entry_straddle_price"])
+            qty = int(open_trade["quantity"])
+            is_short = (open_trade["side"] == "SELL")
+            pnl = round(((entry_p - exit_strad) if is_short else (exit_strad - entry_p)) * qty, 2)
+
+            now_ts = int(now_ist.timestamp())
+            now_ist_str = now_ist.strftime("%d %b %H:%M:%S")
+            prefix = "Previous Session Intraday Cleanup" if is_stale_prev_day else "3:15 PM Intraday Auto Square-Off (15:15 IST)"
+            reason = f"{prefix}: Closed {open_trade['side']} Straddle @ ₹{exit_strad:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+
+            with get_db() as conn:
+                conn.execute("""
+                    UPDATE straddle_algo_trades
+                    SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
+                        exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                        realized_pnl = ?, status = 'CLOSED'
+                    WHERE id = ?
+                """, (
+                    now_ts, now_ist_str, ce_px, pe_px,
+                    exit_strad, exit_strad, reason, pnl, open_trade["id"]
+                ))
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET position_status = 'FLAT', below_vwap_streak = 0, above_vwap_streak = 0,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE underlying = ?
+                """, (u,))
+                conn.commit()
+
+            self._insert_algo_log(
+                u, now_ts, now_ist.strftime("%d %b %H:%M"), today_str,
+                float(open_trade["strike"]),
+                exit_strad, exit_strad, exit_strad, exit_strad, exit_strad,
+                "SHORT_OPEN" if is_short else "LONG_OPEN", "FLAT",
+                0, 0, "INTRA_SQOFF", reason
+            )
+            logger.info(f"⚡ [ALGO {u}] {prefix} @ ₹{exit_strad:.2f} | PnL: {pnl:.2f}")
 
     async def start_recorder_loop(self):
         """
-        High-frequency background recorder + autonomous Straddle Algo engine:
-        1. During market hours (09:15-15:30 IST Mon-Fri), fetches live Nifty/Sensex + CE/PE quotes
-           in ONE batch request every 1 second, pushing live prices into WebSocket snapshot and
-           storing 1-minute OHLCV candles into SQLite `straddle_candles`.
-        2. Evaluates both NIFTY and SENSEX Straddle Algos independently on every 1-minute candle close.
+        Live Kotak Neo 1-minute in-memory option candle builder & autonomous Straddle Algo engine:
+        - Strictly NO DB storage of option candles (`_mem_candles` in RAM only).
+        - During market hours (09:15–15:30 IST Mon-Fri), fetches live broker quotes in ONE batch call,
+          constructing exact 1-minute OHLCV candles in memory, updating live WS ticks, and enforcing
+          the 15:15 IST intraday auto square-off & cutoff rule.
         """
         from backend.instrument_master import InstrumentMaster
         from backend.kotak_service import KotakNeoManager
         from backend.market_engine import market_engine
 
         self.is_running = True
-        logger.info("Straddle Algo 1-sec live WebSocket streamer & 1-min engine started.")
+        logger.info("Straddle Algo pure-live Kotak 1-min in-memory engine started (zero DB candle storage).")
         while self.is_running:
             is_market_active = False
             try:
@@ -389,11 +518,9 @@ class StraddleAlgoService:
                             anchor_spot = open_915 if (open_915 and open_915 > 0) else spot_live
 
                             if not anchor_spot or anchor_spot <= 0:
-                                y_sess = self._fetch_yahoo_1m_sessions("^BSESN" if is_sensex else "^NSEI")
-                                today_str = now_ist.strftime("%Y-%m-%d")
-                                if today_str in y_sess and y_sess[today_str]:
-                                    anchor_spot = y_sess[today_str][0]["open"]
-                                    spot_live = y_sess[today_str][-1]["close"]
+                                idx_q = await asyncio.to_thread(self._get_live_index_quote, u, 1)
+                                anchor_spot = idx_q.get("open_915") or idx_q.get("spot") or 0.0
+                                spot_live = idx_q.get("spot") or anchor_spot
 
                             if not anchor_spot or anchor_spot <= 0:
                                 continue
@@ -413,7 +540,6 @@ class StraddleAlgoService:
                         if len(targets) > 2:
                             quotes = await asyncio.to_thread(manager.get_batch_quotes, targets)
 
-                            # Also update MarketEngine live NIFTY/SENSEX spots from single batch call
                             n_q = quotes.get("Nifty 50") or quotes.get("Nifty 50-IN") or {}
                             if n_q.get("ltp") and n_q["ltp"] > 0:
                                 market_engine.nifty_spot = float(n_q["ltp"])
@@ -453,68 +579,30 @@ class StraddleAlgoService:
                                 if ce_ltp <= 0 or pe_ltp <= 0:
                                     continue
 
-                                # Feed real-time option LTPs into MarketEngine WS ltp_cache as well
                                 market_engine.symbol_ltp_cache[str(ce_inst.token)] = ce_ltp
                                 market_engine.symbol_ltp_cache[ce_inst.trading_symbol] = ce_ltp
                                 market_engine.symbol_ltp_cache[str(pe_inst.token)] = pe_ltp
                                 market_engine.symbol_ltp_cache[pe_inst.trading_symbol] = pe_ltp
 
-                                ce_cum_v = int(ce_q.get("volume") or 0)
-                                pe_cum_v = int(pe_q.get("volume") or 0)
-                                prev_ce_v = self._last_broker_vol.get(str(ce_inst.token), ce_cum_v)
-                                prev_pe_v = self._last_broker_vol.get(str(pe_inst.token), pe_cum_v)
-                                self._last_broker_vol[str(ce_inst.token)] = ce_cum_v
-                                self._last_broker_vol[str(pe_inst.token)] = pe_cum_v
+                                cur_bar = self._record_tick_in_memory(
+                                    u, exp_code, atm_strike, candle_ts, date_str,
+                                    ce_q, pe_q, ce_inst.token, pe_inst.token, spot_live
+                                )
 
-                                ce_v_delta = max(0, ce_cum_v - prev_ce_v)
-                                pe_v_delta = max(0, pe_cum_v - prev_pe_v)
+                                # Strict 3:15 PM Intraday Auto Square-Off even if algo is paused/manual
+                                if hhmm >= 1515:
+                                    await asyncio.to_thread(self.enforce_intraday_cutoff_for_underlying, u, ce_ltp, pe_ltp)
 
-                                key = (u, exp_code, atm_strike)
-                                cur_bar = self._live_bars.get(key)
-                                strad_ltp = round(ce_ltp + pe_ltp, 2)
+                                if cur_bar:
+                                    await asyncio.to_thread(self._refresh_ws_meta, u, dict(cur_bar), ce_ltp, pe_ltp)
 
-                                if not cur_bar or cur_bar["candle_ts"] != candle_ts:
-                                    cur_bar = {
-                                        "underlying": u,
-                                        "expiry_code": exp_code,
-                                        "strike": atm_strike,
-                                        "candle_ts": candle_ts,
-                                        "candle_date": date_str,
-                                        "ce_open": ce_ltp, "ce_high": ce_ltp, "ce_low": ce_ltp, "ce_close": ce_ltp,
-                                        "ce_vol": max(1, ce_v_delta),
-                                        "pe_open": pe_ltp, "pe_high": pe_ltp, "pe_low": pe_ltp, "pe_close": pe_ltp,
-                                        "pe_vol": max(1, pe_v_delta),
-                                        "straddle_open": strad_ltp, "straddle_high": strad_ltp,
-                                        "straddle_low": strad_ltp, "straddle_close": strad_ltp,
-                                        "straddle_vol": max(2, ce_v_delta + pe_v_delta),
-                                        "spot_open": spot_live, "spot_close": spot_live,
-                                        "source": "LIVE_RECORDER"
-                                    }
-                                    self._live_bars[key] = cur_bar
-                                else:
-                                    cur_bar["ce_high"] = max(cur_bar["ce_high"], ce_ltp)
-                                    cur_bar["ce_low"] = min(cur_bar["ce_low"], ce_ltp)
-                                    cur_bar["ce_close"] = ce_ltp
-                                    cur_bar["ce_vol"] += ce_v_delta
-                                    cur_bar["pe_high"] = max(cur_bar["pe_high"], pe_ltp)
-                                    cur_bar["pe_low"] = min(cur_bar["pe_low"], pe_ltp)
-                                    cur_bar["pe_close"] = pe_ltp
-                                    cur_bar["pe_vol"] += pe_v_delta
-                                    cur_bar["straddle_high"] = max(cur_bar["straddle_high"], strad_ltp)
-                                    cur_bar["straddle_low"] = min(cur_bar["straddle_low"], strad_ltp)
-                                    cur_bar["straddle_close"] = strad_ltp
-                                    cur_bar["straddle_vol"] += (ce_v_delta + pe_v_delta)
-                                    cur_bar["spot_close"] = spot_live
-
-                                await asyncio.to_thread(self._upsert_recorded_candle, dict(cur_bar))
-                                await asyncio.to_thread(self._refresh_ws_meta, u, dict(cur_bar), ce_ltp, pe_ltp)
-
-                # Evaluate independent NIFTY & SENSEX 1m Straddle Algos periodically (every 3s)
+                # Evaluate independent NIFTY & SENSEX 1m Straddle Algos + 15:15 cutoff periodically (every 3s)
                 if (time.time() - self._last_eval_wall) >= 3.0:
                     self._last_eval_wall = time.time()
                     await asyncio.to_thread(self.evaluate_algo_for_all)
                     if not is_market_active:
                         for sym in ("NIFTY", "SENSEX"):
+                            await asyncio.to_thread(self.enforce_intraday_cutoff_for_underlying, sym)
                             await asyncio.to_thread(self._refresh_ws_meta, sym)
             except Exception as e:
                 logger.warning(f"Straddle recorder/algo loop error: {e}")
@@ -529,12 +617,10 @@ class StraddleAlgoService:
         user_id: int = 1
     ) -> Dict[str, Any]:
         """
-        Builds combined Previous Working Day + Current Day ATM Straddle OHLCV candles
-        and two Anchored VWAPs:
-          1. Previous Day Anchored VWAP (anchored at prev working day 09:15 open, continuing through current day)
-          2. Current Day VWAP (anchored at current day 09:15 open)
-        VWAP Source: (open + close) / 2
-        ATM Strike: Anchored to current day 09:15 open of NIFTY or SENSEX.
+        Builds ATM Straddle OHLCV chart strictly from live broker (Kotak Neo) 1-minute candles
+        held in RAM (zero SQLite option candle storage, zero Black-Scholes fake estimates).
+        - ATM Strike: Anchored to today's 09:15 Open from Kotak Quotes.
+        - VWAP Source: (open + close) / 2.
         """
         from backend.instrument_master import InstrumentMaster
         from backend.market_engine import market_engine
@@ -544,84 +630,26 @@ class StraddleAlgoService:
             u = "NIFTY"
         is_sensex = (u == "SENSEX")
         step = 100.0 if is_sensex else 50.0
-        yahoo_sym = "^BSESN" if is_sensex else "^NSEI"
-
         tf_val = int(tf) if int(tf) in (1, 2, 3, 5, 10) else 1
-
-        # 1. Fetch real 1m index candles for recent trading days (shallow copy so live fills never mutate cache)
-        raw_sessions = self._fetch_yahoo_1m_sessions(yahoo_sym)
-        sessions = {d: [dict(b) for b in bars] for d, bars in raw_sessions.items()}
-        vol_profile = self._fetch_nse_volume_profile()
 
         now_ist = datetime.now(IST)
         today_str = now_ist.strftime("%Y-%m-%d")
 
-        # Merge live Kotak spot bar for current minute if market is live today
-        live_spot = market_engine.sensex_spot if is_sensex else market_engine.nifty_spot
-        live_open = market_engine.sensex_open if is_sensex else market_engine.nifty_open
-        if live_spot and live_spot > 0 and now_ist.weekday() < 5:
-            hhmm_int = now_ist.hour * 100 + now_ist.minute
-            if 915 <= hhmm_int <= 1529:
-                minute_ts = int(now_ist.replace(second=0, microsecond=0).timestamp())
-                day_bars = sessions.setdefault(today_str, [])
-                if not day_bars:
-                    o0 = live_open if (live_open and live_open > 0) else live_spot
-                    day_bars.append({
-                        "ts": int(now_ist.replace(hour=9, minute=15, second=0, microsecond=0).timestamp()),
-                        "date": today_str,
-                        "hhmm": "09:15",
-                        "open": o0,
-                        "high": max(o0, live_spot),
-                        "low": min(o0, live_spot),
-                        "close": live_spot,
-                        "volume": 0
-                    })
-                last_ts = day_bars[-1]["ts"]
-                if minute_ts > last_ts:
-                    # Fill gap if Yahoo lagged a few minutes (e.g., ^BSESN)
-                    gap_mins = min(30, int((minute_ts - last_ts) // 60))
-                    prev_c = day_bars[-1]["close"]
-                    for m in range(1, gap_mins + 1):
-                        ts_fill = last_ts + m * 60
-                        dt_fill = datetime.fromtimestamp(ts_fill, tz=IST)
-                        c_val = live_spot if m == gap_mins else prev_c + (live_spot - prev_c) * (m / gap_mins)
-                        day_bars.append({
-                            "ts": ts_fill,
-                            "date": today_str,
-                            "hhmm": dt_fill.strftime("%H:%M"),
-                            "open": prev_c if m == 1 else day_bars[-1]["close"],
-                            "high": max(prev_c, c_val),
-                            "low": min(prev_c, c_val),
-                            "close": c_val,
-                            "volume": 0
-                        })
-                elif minute_ts == last_ts:
-                    day_bars[-1]["close"] = live_spot
-                    day_bars[-1]["high"] = max(day_bars[-1]["high"], live_spot)
-                    day_bars[-1]["low"] = min(day_bars[-1]["low"], live_spot)
+        # 1. Resolve live Spot & 09:15 Open directly from Kotak Neo Quotes
+        idx_q = self._get_live_index_quote(u, user_id=user_id)
+        curr_915_open = float(idx_q.get("open_915") or 0.0)
+        latest_spot = float(idx_q.get("spot") or curr_915_open or 0.0)
 
-        available_dates = sorted(sessions.keys())
-        if not available_dates:
+        if curr_915_open <= 0:
             return {
                 "status": "error",
-                "message": f"No index 1-minute market data currently available for {u}.",
+                "message": f"Waiting for live Kotak {u} index quote to anchor 09:15 ATM strike.",
                 "candles": []
             }
 
-        selected_dates = available_dates[-2:] if len(available_dates) >= 2 else available_dates[-1:]
-        prev_day_date = selected_dates[0] if len(selected_dates) == 2 else None
-        curr_day_date = selected_dates[-1]
-
-        prev_day_bars = sessions[prev_day_date] if prev_day_date else []
-        curr_day_bars = sessions[curr_day_date]
-
-        # 2. Anchor ATM strike to Current Day 09:15 Open
-        curr_915_open = curr_day_bars[0]["open"]
-        if curr_day_date == today_str and live_open and live_open > 0:
-            curr_915_open = float(live_open)
         atm_strike = float(round(curr_915_open / step) * step)
 
-        # 3. Resolve CE and PE instruments from InstrumentMaster
+        # 2. Resolve CE and PE instruments from InstrumentMaster
         master = InstrumentMaster.get_instance()
         expiries = master.get_sorted_expiries(underlying=u)
         if not expiries:
@@ -635,173 +663,96 @@ class StraddleAlgoService:
 
         exp_code = selected_exp_obj["code"]
         exp_display = selected_exp_obj["display"]
-        exp_date_str = selected_exp_obj["date"]
 
         ce_inst = master.resolve_option(atm_strike, "CE", exp_code, underlying=u)
         pe_inst = master.resolve_option(atm_strike, "PE", exp_code, underlying=u)
         if not ce_inst or not pe_inst:
             return {"status": "error", "message": f"Could not resolve {u} {int(atm_strike)} CE/PE for {exp_code}", "candles": []}
 
-        # Parse expiry closing datetime (15:30 IST on expiry date)
-        try:
-            exp_dt_naive = datetime.strptime(exp_date_str, "%Y-%m-%d").replace(hour=15, minute=30, second=0)
-            exp_dt_ist = exp_dt_naive.replace(tzinfo=IST)
-        except Exception:
-            exp_dt_ist = (now_ist + timedelta(days=3)).replace(hour=15, minute=30, second=0, tzinfo=IST)
-
-        # 4. Get live broker quotes for anchor calibration
-        quotes = self._get_live_batch_option_quotes(user_id, ce_inst, pe_inst)
+        # 3. Fetch live batch option quotes from Kotak Neo
+        key = (u, exp_code, float(atm_strike))
+        quotes = self._get_live_batch_option_quotes(user_id, ce_inst, pe_inst, cache_key=key)
         ce_q = quotes.get(str(ce_inst.token)) or quotes.get(ce_inst.trading_symbol) or {}
         pe_q = quotes.get(str(pe_inst.token)) or quotes.get(pe_inst.trading_symbol) or {}
 
         ce_live_ltp = float(ce_q.get("ltp") or market_engine.get_option_price(ce_inst.trading_symbol, atm_strike, "CE", ce_inst.token) or 0.0)
         pe_live_ltp = float(pe_q.get("ltp") or market_engine.get_option_price(pe_inst.trading_symbol, atm_strike, "PE", pe_inst.token) or 0.0)
-        ce_prev_close = float(ce_q.get("prev_close") or ce_inst.base_price or 0.0)
-        pe_prev_close = float(pe_q.get("prev_close") or pe_inst.base_price or 0.0)
-        ce_total_vol = int(ce_q.get("volume") or 0)
-        pe_total_vol = int(pe_q.get("volume") or 0)
+        ce_atp = float(ce_q.get("avg_cost") or 0.0)
+        pe_atp = float(pe_q.get("avg_cost") or 0.0)
+        broker_atp = round(ce_atp + pe_atp, 2) if (ce_atp > 0 and pe_atp > 0) else None
+        ce_open_day = float(ce_q.get("open") or 0.0)
+        pe_open_day = float(pe_q.get("open") or 0.0)
+        broker_day_open = round(ce_open_day + pe_open_day, 2) if (ce_open_day > 0 and pe_open_day > 0) else None
+        ce_prev_close = float(ce_q.get("prev_close") or 0.0)
+        pe_prev_close = float(pe_q.get("prev_close") or 0.0)
+        broker_prev_close = round(ce_prev_close + pe_prev_close, 2) if (ce_prev_close > 0 and pe_prev_close > 0) else None
 
-        latest_spot_bar = curr_day_bars[-1]
-        latest_spot = live_spot if (live_spot and live_spot > 0 and curr_day_date == today_str) else latest_spot_bar["close"]
-        latest_dt = datetime.fromtimestamp(latest_spot_bar["ts"], tz=IST)
-        t_live_years = max(0.0005, (exp_dt_ist - latest_dt).total_seconds() / (365.0 * 86400.0))
-
-        # Calibrate CE and PE Black-Scholes IV against live broker quotes
-        iv_ce = _solve_iv(ce_live_ltp, latest_spot, atm_strike, t_live_years, True) if ce_live_ltp > 0 else 0.14
-        iv_pe = _solve_iv(pe_live_ltp, latest_spot, atm_strike, t_live_years, False) if pe_live_ltp > 0 else 0.14
-
-        if ce_live_ltp <= 0:
-            ce_live_ltp = round(_bs_price(latest_spot, atm_strike, t_live_years, iv_ce, True), 2)
-        if pe_live_ltp <= 0:
-            pe_live_ltp = round(_bs_price(latest_spot, atm_strike, t_live_years, iv_pe, False), 2)
-
-        # Anchor calibration ratios so model matches prev_close & live_ltp tightly
-        ce_live_model = _bs_price(latest_spot, atm_strike, t_live_years, iv_ce, True)
-        pe_live_model = _bs_price(latest_spot, atm_strike, t_live_years, iv_pe, False)
-        ce_curr_scale = (ce_live_ltp / ce_live_model) if ce_live_model > 1 else 1.0
-        pe_curr_scale = (pe_live_ltp / pe_live_model) if pe_live_model > 1 else 1.0
-
-        ce_prev_scale = ce_curr_scale
-        pe_prev_scale = pe_curr_scale
-        if prev_day_bars and ce_prev_close > 0 and pe_prev_close > 0:
-            p_last = prev_day_bars[-1]
-            p_dt = datetime.fromtimestamp(p_last["ts"], tz=IST)
-            t_prev_close = max(0.001, (exp_dt_ist - p_dt).total_seconds() / (365.0 * 86400.0))
-            ce_pm = _bs_price(p_last["close"], atm_strike, t_prev_close, iv_ce, True)
-            pe_pm = _bs_price(p_last["close"], atm_strike, t_prev_close, iv_pe, False)
-            if ce_pm > 1:
-                ce_prev_scale = max(0.6, min(1.5, ce_prev_close / ce_pm))
-            if pe_pm > 1:
-                pe_prev_scale = max(0.6, min(1.5, pe_prev_close / pe_pm))
-
-        # 5. Load any genuinely recorded 1m bars from SQLite `straddle_candles`
-        recorded_map = self._load_recorded_candles(u, exp_code, atm_strike, selected_dates)
-
-        # Compute baseline per-day volume weights from NIFTYBEES or U-shaped intraday curve
-        non_zero_vols = [v for v in vol_profile.values() if v > 0]
-        median_profile_vol = float(sorted(non_zero_vols)[len(non_zero_vols) // 2]) if non_zero_vols else 10000.0
-
-        def _bar_weight(bar: Dict[str, Any]) -> float:
-            k = f"{bar['date']} {bar['hhmm']}"
-            if k in vol_profile and vol_profile[k] > 0:
-                return float(vol_profile[k])
-            # Intraday U-shape weight + range volatility proxy scaled to median profile volume
-            dt_b = datetime.fromtimestamp(bar["ts"], tz=IST)
-            mins = (dt_b.hour * 60 + dt_b.minute) - (9 * 60 + 15)
-            u_shape = 1.6 if mins < 30 else (1.4 if mins > 330 else 1.0)
-            rng_boost = 1.0 + min(2.0, abs(bar["high"] - bar["low"]) / max(1.0, bar["close"] * 0.0005))
-            return u_shape * rng_boost * median_profile_vol
-
-        today_broker_vol = max(100000, ce_total_vol + pe_total_vol)
-
-        # 6. Construct unified 1-minute straddle bars for [prev_day, curr_day]
-        bars_1m: List[Dict[str, Any]] = []
-        recorded_count = 0
-        estimated_count = 0
-
-        now_minute_ts = int(now_ist.replace(second=0, microsecond=0).timestamp())
-
-        for day_idx, d_str in enumerate(selected_dates):
-            is_prev = (prev_day_date is not None and d_str == prev_day_date)
-            day_spot_bars = sessions[d_str]
-            ce_scale = ce_prev_scale if is_prev else ce_curr_scale
-            pe_scale = pe_prev_scale if is_prev else pe_curr_scale
-            day_raw_w = sum(_bar_weight(b) for b in day_spot_bars) or 1.0
-
-            for b_i, b in enumerate(day_spot_bars):
-                ts = b["ts"]
-                rec = recorded_map.get(ts)
-                if rec:
-                    recorded_count += 1
-                    bars_1m.append({
-                        "ts": ts,
-                        "date": d_str,
-                        "session": "PREV" if is_prev else "CURR",
-                        "open": float(rec["straddle_open"]),
-                        "high": float(rec["straddle_high"]),
-                        "low": float(rec["straddle_low"]),
-                        "close": float(rec["straddle_close"]),
-                        "volume": max(1, int(rec["straddle_vol"] or 1)),
-                        "ce_close": float(rec["ce_close"] or 0.0),
-                        "pe_close": float(rec["pe_close"] or 0.0),
-                        "spot_close": float(rec["spot_close"] or b["close"]),
-                        "is_recorded": True
-                    })
-                    continue
-
-                f_key = (u, exp_code, float(atm_strike), d_str, int(ts))
-                if ts < now_minute_ts and f_key in self._frozen_est_bars:
-                    estimated_count += 1
-                    bars_1m.append(dict(self._frozen_est_bars[f_key]))
-                    continue
-
-                estimated_count += 1
-                bar_dt = datetime.fromtimestamp(ts, tz=IST)
-                t_yrs = max(0.0005, (exp_dt_ist - bar_dt).total_seconds() / (365.0 * 86400.0))
-
-                def _strad_at(spot_val: float) -> Tuple[float, float, float]:
-                    c_p = _bs_price(spot_val, atm_strike, t_yrs, iv_ce, True) * ce_scale
-                    p_p = _bs_price(spot_val, atm_strike, t_yrs, iv_pe, False) * pe_scale
-                    return round(c_p, 2), round(p_p, 2), round(c_p + p_p, 2)
-
-                ce_o, pe_o, s_o = _strad_at(b["open"])
-                _, _, s_h_spot = _strad_at(b["high"])
-                _, _, s_l_spot = _strad_at(b["low"])
-                ce_c, pe_c, s_c = _strad_at(b["close"])
-
-                s_h = round(max(s_o, s_h_spot, s_l_spot, s_c), 2)
-                s_l = round(min(s_o, s_h_spot, s_l_spot, s_c), 2)
-
-                # If this is the exact latest bar of today and we have live Kotak LTP, snap close to exact live broker price
-                if not is_prev and b_i == len(day_spot_bars) - 1 and ce_live_ltp > 0 and pe_live_ltp > 0:
-                    ce_c = round(ce_live_ltp, 2)
-                    pe_c = round(pe_live_ltp, 2)
-                    s_c = round(ce_c + pe_c, 2)
-                    s_h = max(s_h, s_c)
-                    s_l = min(s_l, s_c)
-
-                vol_share = (_bar_weight(b) / day_raw_w) * today_broker_vol
-                bar_vol = max(10, int(round(vol_share)))
-
-                est_bar = {
-                    "ts": ts,
-                    "date": d_str,
-                    "session": "PREV" if is_prev else "CURR",
-                    "open": s_o,
-                    "high": s_h,
-                    "low": s_l,
-                    "close": s_c,
-                    "volume": bar_vol,
-                    "ce_close": ce_c,
-                    "pe_close": pe_c,
-                    "spot_close": round(b["close"], 2),
-                    "is_recorded": False
+        # 4. Seed current live 1m snapshot bar in RAM if buffer doesn't have an active tick yet
+        series_map = self._mem_candles.get(key, {})
+        if ce_live_ltp > 0 and pe_live_ltp > 0:
+            is_mkt = (now_ist.weekday() < 5) and (915 <= (now_ist.hour * 100 + now_ist.minute) <= 1529)
+            if is_mkt:
+                snap_dt = now_ist.replace(second=0, microsecond=0)
+                snap_ts = int(snap_dt.timestamp())
+                self._record_tick_in_memory(
+                    u, exp_code, atm_strike, snap_ts, today_str,
+                    ce_q, pe_q, ce_inst.token, pe_inst.token, latest_spot
+                )
+            elif not series_map:
+                # Market closed & freshly restarted: create a single authentic broker close snapshot bar
+                snap_dt = now_ist.replace(hour=15, minute=29, second=0, microsecond=0)
+                if now_ist.hour < 9 or (now_ist.hour == 9 and now_ist.minute < 15) or now_ist.weekday() >= 5:
+                    snap_dt = now_ist.replace(second=0, microsecond=0)
+                snap_ts = int(snap_dt.timestamp())
+                strad_ltp = round(ce_live_ltp + pe_live_ltp, 2)
+                self._mem_candles.setdefault(key, {})[snap_ts] = {
+                    "underlying": u,
+                    "expiry_code": exp_code,
+                    "strike": float(atm_strike),
+                    "candle_ts": snap_ts,
+                    "candle_date": snap_dt.strftime("%Y-%m-%d"),
+                    "ce_open": ce_live_ltp, "ce_high": ce_live_ltp, "ce_low": ce_live_ltp, "ce_close": ce_live_ltp,
+                    "ce_vol": int(ce_q.get("volume") or 1),
+                    "pe_open": pe_live_ltp, "pe_high": pe_live_ltp, "pe_low": pe_live_ltp, "pe_close": pe_live_ltp,
+                    "pe_vol": int(pe_q.get("volume") or 1),
+                    "straddle_open": strad_ltp, "straddle_high": strad_ltp,
+                    "straddle_low": strad_ltp, "straddle_close": strad_ltp,
+                    "straddle_vol": max(2, int(ce_q.get("volume") or 0) + int(pe_q.get("volume") or 0)),
+                    "ce_atp": ce_atp, "pe_atp": pe_atp,
+                    "broker_atp": broker_atp or 0.0,
+                    "spot_open": latest_spot, "spot_close": latest_spot,
+                    "source": "KOTAK_LIVE_SNAPSHOT"
                 }
-                if ts < now_minute_ts:
-                    self._frozen_est_bars[f_key] = dict(est_bar)
-                bars_1m.append(est_bar)
 
-        # 7. Resample to selected timeframe (1, 2, 3, 5, 10 min aligned to 09:15 IST per day)
+        series_map = self._mem_candles.get(key, {})
+        raw_bars = [dict(series_map[ts]) for ts in sorted(series_map.keys())]
+
+        dates_present = sorted({b["candle_date"] for b in raw_bars})
+        selected_dates = dates_present[-2:] if len(dates_present) >= 2 else (dates_present[-1:] if dates_present else [today_str])
+        prev_day_date = selected_dates[0] if len(selected_dates) == 2 else None
+        curr_day_date = selected_dates[-1]
+
+        bars_1m: List[Dict[str, Any]] = []
+        for b in raw_bars:
+            if b["candle_date"] not in selected_dates:
+                continue
+            is_prev = (prev_day_date is not None and b["candle_date"] == prev_day_date)
+            bars_1m.append({
+                "ts": int(b["candle_ts"]),
+                "date": b["candle_date"],
+                "session": "PREV" if is_prev else "CURR",
+                "open": float(b["straddle_open"]),
+                "high": float(b["straddle_high"]),
+                "low": float(b["straddle_low"]),
+                "close": float(b["straddle_close"]),
+                "volume": max(1, int(b["straddle_vol"] or 1)),
+                "ce_close": float(b["ce_close"]),
+                "pe_close": float(b["pe_close"]),
+                "spot_close": float(b.get("spot_close") or latest_spot),
+                "is_recorded": True
+            })
+
+        # 5. Resample to selected timeframe (1, 2, 3, 5, 10 min aligned to 09:15 IST per day)
         if tf_val == 1:
             resampled = bars_1m
         else:
@@ -811,15 +762,15 @@ class StraddleAlgoService:
                 dt_b = datetime.fromtimestamp(bar["ts"], tz=IST)
                 mins_since_open = (dt_b.hour * 60 + dt_b.minute) - (9 * 60 + 15)
                 b_idx = max(0, mins_since_open // tf_val)
-                key = (bar["date"], b_idx)
-                if key not in buckets:
-                    buckets[key] = []
-                    bucket_order.append(key)
-                buckets[key].append(bar)
+                bkey = (bar["date"], b_idx)
+                if bkey not in buckets:
+                    buckets[bkey] = []
+                    bucket_order.append(bkey)
+                buckets[bkey].append(bar)
 
             resampled = []
-            for key in bucket_order:
-                grp = buckets[key]
+            for bkey in bucket_order:
+                grp = buckets[bkey]
                 first_b = grp[0]
                 last_b = grp[-1]
                 resampled.append({
@@ -834,10 +785,10 @@ class StraddleAlgoService:
                     "ce_close": last_b["ce_close"],
                     "pe_close": last_b["pe_close"],
                     "spot_close": last_b["spot_close"],
-                    "is_recorded": all(x["is_recorded"] for x in grp)
+                    "is_recorded": True
                 })
 
-        # 8. Compute BOTH Anchored VWAPs using source = (open + close) / 2
+        # 6. Compute VWAPs strictly over genuine fetched live broker bars (source = (O + C) / 2)
         prev_cum_pv = 0.0
         prev_cum_vol = 0.0
         curr_cum_pv = 0.0
@@ -845,6 +796,7 @@ class StraddleAlgoService:
 
         prev_day_bars_count = 0
         curr_day_bars_count = 0
+        has_prev_bars = prev_day_date is not None
 
         enriched_candles = []
         curr_pv_before = 0.0
@@ -863,12 +815,12 @@ class StraddleAlgoService:
                 curr_pv_before = curr_cum_pv
                 curr_vol_before = curr_cum_vol
 
-            # Previous-Day Anchored VWAP starts from prev day 09:15 and continues through current day!
-            prev_cum_pv += src_oc2 * vol
-            prev_cum_vol += vol
-            prev_day_vwap = round(prev_cum_pv / prev_cum_vol, 2) if prev_cum_vol > 0 else round(src_oc2, 2)
+            prev_day_vwap = None
+            if has_prev_bars:
+                prev_cum_pv += src_oc2 * vol
+                prev_cum_vol += vol
+                prev_day_vwap = round(prev_cum_pv / prev_cum_vol, 2) if prev_cum_vol > 0 else round(src_oc2, 2)
 
-            # Current-Day VWAP resets at current day 09:15 open
             curr_day_vwap = None
             if bar["session"] == "CURR":
                 curr_day_bars_count += 1
@@ -895,13 +847,13 @@ class StraddleAlgoService:
                 "oc2": round(src_oc2, 2),
                 "prev_day_vwap": prev_day_vwap,
                 "curr_day_vwap": curr_day_vwap,
-                "is_recorded": bar["is_recorded"]
+                "is_recorded": True
             })
 
-        # Cache cumulative VWAP bases on 1m series so 1s WS ticks calculate exact live VWAP instantly
         if tf_val == 1 and resampled:
             self._vwap_bases[u] = {
                 "last_ts": last_bar_ts,
+                "has_prev_bars": has_prev_bars,
                 "curr_pv_before": curr_pv_before,
                 "curr_vol_before": curr_vol_before,
                 "prev_pv_before": prev_pv_before,
@@ -921,8 +873,8 @@ class StraddleAlgoService:
                 return d_s
 
         latest_candle = enriched_candles[-1] if enriched_candles else None
-
-        # Fetch recorded algo trades for this underlying & current/prev session for chart annotations
+        if raw_bars and ce_live_ltp > 0 and pe_live_ltp > 0:
+            self._refresh_ws_meta(u, dict(raw_bars[-1]), ce_live_ltp, pe_live_ltp)
         chart_trades = self._get_trades_for_dates(u, selected_dates)
 
         return {
@@ -941,19 +893,20 @@ class StraddleAlgoService:
             "pe_token": pe_inst.token,
             "ce_ltp": round(ce_live_ltp, 2),
             "pe_ltp": round(pe_live_ltp, 2),
-            "straddle_ltp": round(latest_candle["close"], 2) if latest_candle else round(ce_live_ltp + pe_live_ltp, 2),
+            "straddle_ltp": round(ce_live_ltp + pe_live_ltp, 2) if (ce_live_ltp > 0 and pe_live_ltp > 0) else (round(latest_candle["close"], 2) if latest_candle else 0.0),
+            "broker_atp": broker_atp,
+            "broker_day_open": broker_day_open,
+            "broker_prev_close": broker_prev_close,
             "curr_day_vwap": latest_candle["curr_day_vwap"] if latest_candle else None,
             "prev_day_vwap": latest_candle["prev_day_vwap"] if latest_candle else None,
             "prev_day_date": prev_day_date,
             "curr_day_date": curr_day_date,
             "prev_day_label": _fmt_day_label(prev_day_date),
             "curr_day_label": _fmt_day_label(curr_day_date),
-            "iv_ce": round(iv_ce * 100, 1),
-            "iv_pe": round(iv_pe * 100, 1),
             "data_stats": {
                 "total_1m_bars": len(bars_1m),
-                "recorded_1m_bars": recorded_count,
-                "estimated_1m_bars": estimated_count,
+                "recorded_1m_bars": len(bars_1m),
+                "estimated_1m_bars": 0,
                 "prev_day_bars": prev_day_bars_count,
                 "curr_day_bars": curr_day_bars_count,
                 "displayed_bars": len(enriched_candles)
@@ -967,15 +920,14 @@ class StraddleAlgoService:
     # =========================================================================
 
     def _get_trades_for_dates(self, underlying: str, dates: List[str]) -> List[Dict[str, Any]]:
-        if not dates:
-            return []
         try:
+            _, today_start_ts, _ = self._today_bounds_ist()
             with get_db() as conn:
                 rows = conn.execute("""
                     SELECT * FROM straddle_algo_trades
-                    WHERE underlying = ?
+                    WHERE underlying = ? AND (entry_ts >= ? OR status = 'OPEN')
                     ORDER BY id ASC LIMIT 200
-                """, (underlying.upper(),)).fetchall()
+                """, (underlying.upper(), today_start_ts)).fetchall()
                 return [dict(r) for r in rows]
         except Exception:
             return []
@@ -1003,10 +955,23 @@ class StraddleAlgoService:
             return dict(row) if row else None
 
     def _insert_algo_log(
-        self, underlying: str, candle_ts: int, candle_time_ist: str, candle_date: str,
-        strike: float, o: float, h: float, l: float, c: float, vwap: float,
-        pos_before: str, pos_after: str, below_streak: int, above_streak: int,
-        decision: str, reason: str
+        self,
+        underlying: str,
+        candle_ts: int,
+        candle_time_ist: str,
+        candle_date: str,
+        strike: float,
+        s_open: float,
+        s_high: float,
+        s_low: float,
+        s_close: float,
+        curr_vwap: float,
+        pos_before: str,
+        pos_after: str,
+        below_streak: int,
+        above_streak: int,
+        decision: str,
+        reason: str
     ):
         try:
             with get_db() as conn:
@@ -1017,17 +982,10 @@ class StraddleAlgoService:
                         position_before, position_after, below_streak, above_streak,
                         decision, reason, is_paper
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                    ON CONFLICT(underlying, candle_ts) DO UPDATE SET
-                        position_after = excluded.position_after,
-                        below_streak = excluded.below_streak,
-                        above_streak = excluded.above_streak,
-                        decision = excluded.decision,
-                        reason = excluded.reason
                 """, (
                     underlying.upper(), int(candle_ts), candle_time_ist, candle_date, float(strike),
-                    float(o), float(h), float(l), float(c), float(vwap),
-                    pos_before, pos_after, int(below_streak), int(above_streak),
-                    decision, reason
+                    round(s_open, 2), round(s_high, 2), round(s_low, 2), round(s_close, 2), round(curr_vwap, 2),
+                    pos_before, pos_after, int(below_streak), int(above_streak), decision, reason
                 ))
                 conn.commit()
         except Exception as e:
@@ -1036,18 +994,19 @@ class StraddleAlgoService:
     def evaluate_algo_for_all(self):
         for u in ("NIFTY", "SENSEX"):
             try:
+                self.enforce_intraday_cutoff_for_underlying(u)
                 self.evaluate_algo_for_underlying(u)
             except Exception as e:
                 logger.warning(f"Algo evaluation error for {u}: {e}")
 
     def evaluate_algo_for_underlying(self, underlying: str):
         """
-        Evaluates all newly closed 1-minute candles for the given underlying ('NIFTY' or 'SENSEX').
-        Strictly independent of chart timeframe or selected UI tab.
+        Evaluates newly closed 1-minute live broker candles for the given underlying ('NIFTY' or 'SENSEX').
         Rules (1-min TF, Current Day VWAP with source OC2, Paper Trading ONLY):
-          - When FLAT & AUTO: Enter SELL Straddle when 2 consecutive 1m candles close BELOW Current-Day VWAP (including 09:15 + 09:16).
-          - When SHORT_OPEN & AUTO: Exit SELL Straddle when 2 consecutive 1m candles close ABOVE Current-Day VWAP.
-          - When FLAT again & AUTO: Re-enter SELL Straddle when 2 consecutive 1m candles close BELOW Current-Day VWAP.
+          - Entry / Re-entry: 1st 1m candle closes below VWAP + 2nd consecutive candle is RED (Close < Open)
+            and completely below VWAP (High < VWAP).
+          - Exit: 2 consecutive 1m candles close ABOVE Current-Day VWAP.
+          - Intraday Rule: At 15:15 IST (3:15 PM), close any open trade immediately and take NO new trades after 15:15 IST.
         """
         u = underlying.upper()
         lock = self._algo_locks.get(u)
@@ -1069,7 +1028,6 @@ class StraddleAlgoService:
                 return
 
             now_ts = int(time.time())
-            curr_date = chart_res.get("curr_day_date")
             exp_code = chart_res.get("expiry_code")
             atm_strike = float(chart_res.get("atm_strike") or 0)
             ce_sym = chart_res.get("ce_symbol") or ""
@@ -1078,7 +1036,7 @@ class StraddleAlgoService:
             lots = max(1, int(cfg.get("lots") or 1))
             quantity = lots * lot_size
 
-            # Only evaluate closed 1-min candles from current session (curr_day_vwap must exist)
+            # Only evaluate closed 1-min live candles from current session
             closed_curr_bars = [
                 c for c in chart_res["candles"]
                 if c.get("session") == "CURR"
@@ -1103,15 +1061,63 @@ class StraddleAlgoService:
                 b_date = b["date"]
                 b_open = float(b["open"])
                 b_high = float(b["high"])
-                b_low = float(b["low"])
                 b_close = float(b["close"])
                 b_vwap = float(b["curr_day_vwap"])
                 b_dt = datetime.fromtimestamp(b_ts, tz=IST)
+                b_hhmm = b_dt.hour * 100 + b_dt.minute
 
                 # Reset streaks cleanly at the start of a fresh session (09:15 candle)
                 if b_dt.hour == 9 and b_dt.minute == 15:
                     below_streak = 0
                     above_streak = 0
+
+                open_trade = self._get_open_trade(u)
+                pos_before = (
+                    "SHORT_OPEN" if (open_trade and open_trade["side"] == "SELL")
+                    else ("LONG_OPEN" if (open_trade and open_trade["side"] == "BUY") else "FLAT")
+                )
+
+                # Hard Intraday Cutoff at/after 15:15 IST (3:15 PM)
+                if b_hhmm >= 1515:
+                    below_streak = 0
+                    above_streak = 0
+                    if open_trade:
+                        entry_p = float(open_trade["entry_straddle_price"])
+                        qty = int(open_trade["quantity"])
+                        is_short = (open_trade["side"] == "SELL")
+                        pnl = round(((entry_p - b_close) if is_short else (b_close - entry_p)) * qty, 2)
+                        reason = (
+                            f"3:15 PM Intraday Auto Square-Off (15:15 IST cutoff): "
+                            f"Closed {open_trade['side']} Straddle @ ₹{b_close:.2f} | Realized P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}."
+                        )
+                        with get_db() as conn:
+                            conn.execute("""
+                                UPDATE straddle_algo_trades
+                                SET exit_ts = ?, exit_time_ist = ?, exit_ce_price = ?, exit_pe_price = ?,
+                                    exit_straddle_price = ?, exit_vwap = ?, exit_reason = ?,
+                                    realized_pnl = ?, status = 'CLOSED'
+                                WHERE id = ?
+                            """, (
+                                b_ts, b_ist,
+                                float(b.get("ce_close") or 0.0), float(b.get("pe_close") or 0.0),
+                                b_close, b_vwap, reason, pnl, open_trade["id"]
+                            ))
+                            conn.commit()
+                        pos_after = "FLAT"
+                        decision = "INTRA_SQOFF"
+                    else:
+                        pos_after = "FLAT"
+                        decision = "EOD_CUTOFF"
+                        reason = (
+                            f"3:15 PM Intraday Cutoff ({b_ist}): No new trades allowed at or after 15:15 IST. Staying FLAT."
+                        )
+                    self._insert_algo_log(
+                        u, b_ts, b_ist, b_date, atm_strike,
+                        b_open, b_high, float(b["low"]), b_close, b_vwap,
+                        pos_before, pos_after, below_streak, above_streak, decision, reason
+                    )
+                    last_eval_ts = b_ts
+                    continue
 
                 is_below = b_close < b_vwap
                 is_above = b_close > b_vwap
@@ -1128,11 +1134,6 @@ class StraddleAlgoService:
                     below_streak = 0
                     above_streak = 0
 
-                open_trade = self._get_open_trade(u)
-                pos_before = (
-                    "SHORT_OPEN" if (open_trade and open_trade["side"] == "SELL")
-                    else ("LONG_OPEN" if (open_trade and open_trade["side"] == "BUY") else "FLAT")
-                )
                 pos_after = pos_before
                 decision = "STAY_FLAT"
                 reason = ""
@@ -1167,7 +1168,6 @@ class StraddleAlgoService:
                                 above_streak = 0
                                 logger.info(f"⚡ [ALGO {u}] ENTER_SELL @ ₹{b_close:.2f} (High ₹{b_high:.2f} < VWAP ₹{b_vwap:.2f}, RED) at {b_ist}")
                             else:
-                                # Keep streak at 1 because this candle closed below VWAP and qualifies as candle 1 for next bar
                                 below_streak = 1
                                 decision = "WAIT_BELOW"
                                 fail_reasons = []
@@ -1247,7 +1247,6 @@ class StraddleAlgoService:
                         )
 
                 else:
-                    # Manual LONG_OPEN position
                     decision = "HOLD_LONG"
                     reason = (
                         f"Holding Manual BUY Straddle @ ₹{open_trade['entry_straddle_price']:.2f}: "
@@ -1256,7 +1255,7 @@ class StraddleAlgoService:
 
                 self._insert_algo_log(
                     u, b_ts, b_ist, b_date, atm_strike,
-                    float(b["open"]), float(b["high"]), float(b["low"]), b_close, b_vwap,
+                    b_open, b_high, float(b["low"]), b_close, b_vwap,
                     pos_before, pos_after, below_streak, above_streak, decision, reason
                 )
                 last_eval_ts = b_ts
@@ -1286,8 +1285,6 @@ class StraddleAlgoService:
             exp_val = expiry_code if expiry_code is not None else (cfg.get("expiry_code") or "")
             lots_val = max(1, int(lots or cfg.get("lots") or 1))
 
-            # Set baseline last_eval_candle_ts to the latest already-closed candle prior to starting,
-            # UNLESS it's before 09:16 IST (so 09:15 and 09:16 candles will both be evaluated cleanly!)
             now_ist = datetime.now(IST)
             now_ts = int(time.time())
             hhmm = now_ist.hour * 100 + now_ist.minute
@@ -1301,7 +1298,6 @@ class StraddleAlgoService:
 
             if hhmm >= 917 and closed_curr:
                 latest_closed = closed_curr[-1]
-                # Only advance baseline if never evaluated today so we don't replay past morning bars
                 today_0915_ts = int(now_ist.replace(hour=9, minute=15, second=0, microsecond=0).timestamp())
                 if baseline_ts < today_0915_ts:
                     baseline_ts = int(latest_closed["time"])
@@ -1313,7 +1309,7 @@ class StraddleAlgoService:
                         float(latest_closed["curr_day_vwap"]),
                         cfg.get("position_status", "FLAT"), cfg.get("position_status", "FLAT"),
                         0, 0, "ALGO_STARTED",
-                        f"Started {u} Straddle Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot) anchored at 09:15 ATM {chart_res.get('atm_strike')}. Monitoring next 1m candle close."
+                        f"Started {u} Straddle Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot) anchored at 09:15 ATM {chart_res.get('atm_strike')}. Auto square-off at 15:15 IST."
                     )
 
             with get_db() as conn:
@@ -1366,6 +1362,7 @@ class StraddleAlgoService:
     def place_manual_trade(self, underlying: str, action: str, lots: int = 1, expiry_code: Optional[str] = None) -> Dict[str, Any]:
         """
         Places a 100% Paper manual Straddle SELL or BUY/EXIT order for the selected underlying.
+        Enforces 15:15 IST intraday cutoff (no new entries at or after 3:15 PM IST).
         """
         u = underlying.upper()
         if u not in ("NIFTY", "SENSEX"):
@@ -1376,6 +1373,14 @@ class StraddleAlgoService:
 
         lock = self._algo_locks[u]
         with lock:
+            now_ist = datetime.now(IST)
+            hhmm = now_ist.hour * 100 + now_ist.minute
+            open_trade = self._get_open_trade(u)
+
+            # Enforce 3:15 PM IST cutoff on new manual entries
+            if not open_trade and act in ("SELL", "BUY") and now_ist.weekday() < 5 and hhmm >= 1515:
+                raise ValueError("Intraday trading cutoff (3:15 PM IST) has passed. No new trades allowed after 3:15 PM.")
+
             cfg = self._get_config_row(u)
             exp_val = expiry_code or cfg.get("expiry_code") or None
             lots_val = max(1, int(lots or cfg.get("lots") or 1))
@@ -1394,14 +1399,10 @@ class StraddleAlgoService:
             lot_size = int(chart_res.get("lot_size") or (20 if u == "SENSEX" else 65))
             quantity = lots_val * lot_size
 
-            now_ist = datetime.now(IST)
             now_ts = int(now_ist.timestamp())
             now_ist_str = now_ist.strftime("%d %b %H:%M:%S")
             now_date = now_ist.strftime("%Y-%m-%d")
 
-            open_trade = self._get_open_trade(u)
-
-            # Determine if closing existing trade or opening new one
             if open_trade and (act == "EXIT" or (act == "BUY" and open_trade["side"] == "SELL") or (act == "SELL" and open_trade["side"] == "BUY")):
                 entry_p = float(open_trade["entry_straddle_price"])
                 qty = int(open_trade["quantity"])
@@ -1424,13 +1425,12 @@ class StraddleAlgoService:
                     "SHORT_OPEN" if is_short else "LONG_OPEN", "FLAT",
                     0, 0, "MANUAL_EXIT", reason
                 )
-                self._refresh_ws_meta(u, ce_ltp=ce_ltp, pe_ltp=pe_ltp)
             elif open_trade:
                 raise ValueError(f"An open {u} {open_trade['side']} straddle position already exists. Square off before opening another.")
             else:
                 if act == "EXIT":
                     raise ValueError(f"No open {u} straddle position to exit.")
-                side = act  # 'SELL' or 'BUY'
+                side = act
                 reason = f"Manual Paper Straddle {side} ({lots_val} Lot / {quantity} Qty) @ ₹{strad_ltp:.2f} (CE ₹{ce_ltp:.2f} + PE ₹{pe_ltp:.2f})"
                 with get_db() as conn:
                     conn.execute("""
@@ -1478,60 +1478,30 @@ class StraddleAlgoService:
         }
 
         with get_db() as conn:
-            all_trades = [dict(r) for r in conn.execute("SELECT * FROM straddle_algo_trades ORDER BY id DESC LIMIT 100").fetchall()]
             u_logs = [dict(r) for r in conn.execute("SELECT * FROM straddle_algo_logs WHERE underlying = ? ORDER BY candle_ts DESC LIMIT 120", (u,)).fetchall()]
 
-        # Compute live unrealized PnL for any OPEN trades using current straddle LTP
+        live_ltp_map: Dict[str, Tuple[float, float, float]] = {}
         live_ltps: Dict[str, Dict[str, Any]] = {}
         for sym in ("NIFTY", "SENSEX"):
-            has_open = any(t["underlying"] == sym and t["status"] == "OPEN" for t in all_trades)
-            if has_open or sym == u:
-                try:
-                    c_data = self.get_straddle_chart_data(sym, tf=1, expiry_code=configs[sym].get("expiry_code") or None, user_id=1)
-                    if c_data.get("status") == "success":
-                        live_ltps[sym] = {
-                            "straddle_ltp": float(c_data.get("straddle_ltp") or 0.0),
-                            "ce_ltp": float(c_data.get("ce_ltp") or 0.0),
-                            "pe_ltp": float(c_data.get("pe_ltp") or 0.0),
-                            "curr_day_vwap": c_data.get("curr_day_vwap"),
-                            "atm_strike": c_data.get("atm_strike")
-                        }
-                except Exception:
-                    pass
+            try:
+                c_data = self.get_straddle_chart_data(sym, tf=1, expiry_code=configs[sym].get("expiry_code") or None, user_id=1)
+                if c_data.get("status") == "success":
+                    ce_l = float(c_data.get("ce_ltp") or 0.0)
+                    pe_l = float(c_data.get("pe_ltp") or 0.0)
+                    st_l = float(c_data.get("straddle_ltp") or 0.0)
+                    live_ltp_map[sym] = (ce_l, pe_l, st_l)
+                    live_ltps[sym] = {
+                        "straddle_ltp": st_l,
+                        "ce_ltp": ce_l,
+                        "pe_ltp": pe_l,
+                        "curr_day_vwap": c_data.get("curr_day_vwap"),
+                        "broker_atp": c_data.get("broker_atp"),
+                        "atm_strike": c_data.get("atm_strike")
+                    }
+            except Exception:
+                pass
 
-        pnl_summary = {
-            "NIFTY": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0},
-            "SENSEX": {"realized": 0.0, "unrealized": 0.0, "total": 0.0, "trades_count": 0, "open_count": 0}
-        }
-
-        enriched_trades = []
-        for t in all_trades:
-            sym = t["underlying"]
-            if sym not in pnl_summary:
-                continue
-            pnl_summary[sym]["trades_count"] += 1
-            if t["status"] == "OPEN":
-                pnl_summary[sym]["open_count"] += 1
-                cur_strad = live_ltps.get(sym, {}).get("straddle_ltp", float(t["entry_straddle_price"]))
-                cur_ce = live_ltps.get(sym, {}).get("ce_ltp", float(t["entry_ce_price"]))
-                cur_pe = live_ltps.get(sym, {}).get("pe_ltp", float(t["entry_pe_price"]))
-                entry_p = float(t["entry_straddle_price"])
-                qty = int(t["quantity"])
-                is_short = (t["side"] == "SELL")
-                unrealized = round(((entry_p - cur_strad) if is_short else (cur_strad - entry_p)) * qty, 2)
-                t["current_straddle_price"] = cur_strad
-                t["current_ce_price"] = cur_ce
-                t["current_pe_price"] = cur_pe
-                t["unrealized_pnl"] = unrealized
-                pnl_summary[sym]["unrealized"] = round(pnl_summary[sym]["unrealized"] + unrealized, 2)
-            else:
-                t["unrealized_pnl"] = 0.0
-                pnl_summary[sym]["realized"] = round(pnl_summary[sym]["realized"] + float(t.get("realized_pnl") or 0.0), 2)
-            if sym == u:
-                enriched_trades.append(t)
-
-        for sym in ("NIFTY", "SENSEX"):
-            pnl_summary[sym]["total"] = round(pnl_summary[sym]["realized"] + pnl_summary[sym]["unrealized"], 2)
+        pnl_summary, by_sym, all_today_trades = self._compute_today_pnl_and_trades(live_ltp_map=live_ltp_map)
 
         return {
             "status": "success",
@@ -1539,7 +1509,8 @@ class StraddleAlgoService:
             "configs": configs,
             "live_quotes": live_ltps,
             "pnl_summary": pnl_summary,
-            "trades": enriched_trades,
+            "trades": by_sym.get(u, []),
+            "all_today_trades": all_today_trades,
             "logs": u_logs
         }
 
