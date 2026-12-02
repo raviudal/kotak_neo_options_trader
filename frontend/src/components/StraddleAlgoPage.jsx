@@ -52,7 +52,9 @@ export default function StraddleAlgoPage({
   onBack,
   niftyData,
   sensexData,
-  wsConnected
+  wsConnected,
+  straddleLive = null,
+  ltpCache = {}
 }) {
   const [underlying, setUnderlying] = useState('NIFTY'); // 'NIFTY' | 'SENSEX'
   const [timeframe, setTimeframe] = useState(1);        // 1, 2, 3, 5, 10 (min)
@@ -91,6 +93,9 @@ export default function StraddleAlgoPage({
   const markersPluginRef = useRef(null);
   const barLookupRef = useRef({});
   const shouldFitContentRef = useRef(true);
+  const lastCandleBucketRef = useRef(null);
+  const lastWsSigRef = useRef('');
+  const [liveTickCandle, setLiveTickCandle] = useState(null);
 
   // 1. Load expiries whenever underlying switches
   useEffect(() => {
@@ -146,16 +151,120 @@ export default function StraddleAlgoPage({
 
   useEffect(() => {
     shouldFitContentRef.current = true;
+    lastCandleBucketRef.current = null;
+    setLiveTickCandle(null);
     loadStraddleData(false);
   }, [underlying, timeframe, selectedExpiry]);
 
-  // Periodic background poll every 5 seconds for live candles, trades, and 1m decision logs
+  // Real-time WebSocket Live Stream Update (No polling interval)
   useEffect(() => {
-    const timer = setInterval(() => {
+    const wsObj = straddleLive?.[underlying];
+    if (!wsObj) return;
+
+    // 1. Trigger event-driven refresh ONLY when a new 1m candle log or trade execution arrives via WS
+    const sig = `${wsObj.last_log_id || 0}-${wsObj.last_trade_id || 0}-${wsObj.config?.position_status || ''}`;
+    if (lastWsSigRef.current && lastWsSigRef.current !== sig) {
+      api.getStraddleAlgoState(underlying)
+        .then((sRes) => {
+          if (sRes && sRes.status === 'success') {
+            setAlgoState(sRes);
+          }
+        })
+        .catch(() => {});
+    }
+    lastWsSigRef.current = sig;
+
+    // 2. Patch algoState live config & PnL seamlessly on every WS tick
+    if (wsObj.config || wsObj.pnl) {
+      setAlgoState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          configs: {
+            ...prev.configs,
+            ...(straddleLive?.NIFTY?.config ? { NIFTY: straddleLive.NIFTY.config } : {}),
+            ...(straddleLive?.SENSEX?.config ? { SENSEX: straddleLive.SENSEX.config } : {})
+          },
+          pnl_summary: {
+            ...prev.pnl_summary,
+            ...(straddleLive?.NIFTY?.pnl ? { NIFTY: { ...(prev.pnl_summary?.NIFTY || {}), ...straddleLive.NIFTY.pnl } } : {}),
+            ...(straddleLive?.SENSEX?.pnl ? { SENSEX: { ...(prev.pnl_summary?.SENSEX || {}), ...straddleLive.SENSEX.pnl } } : {})
+          }
+        };
+      });
+    }
+
+    // 3. Real-time chart series .update() directly from WebSocket live_bar
+    const liveBar = wsObj.live_bar;
+    if (!liveBar || !candleSeriesRef.current || !lastCandleBucketRef.current) return;
+
+    // Compute exact IST 09:15-aligned bucket timestamp for active chart timeframe
+    const istSec = liveBar.time + 19800;
+    const dayStartIst = Math.floor(istSec / 86400) * 86400;
+    const open0915Ist = dayStartIst + 9 * 3600 + 15 * 60;
+    const minsSinceOpen = Math.max(0, Math.floor((istSec - open0915Ist) / 60));
+    const bucketMins = Math.floor(minsSinceOpen / timeframe) * timeframe;
+    const bucketTime = (open0915Ist + bucketMins * 60) - 19800;
+
+    const prevLast = lastCandleBucketRef.current;
+    let updatedCandle = null;
+
+    if (bucketTime === prevLast.time) {
+      updatedCandle = {
+        ...prevLast,
+        high: Math.max(prevLast.high, liveBar.high, liveBar.close),
+        low: Math.min(prevLast.low, liveBar.low, liveBar.close),
+        close: liveBar.close,
+        volume: Math.max(prevLast.volume || 0, liveBar.volume || 0),
+        ist_time: formatIstTime(bucketTime, true),
+        curr_day_vwap: wsObj.curr_day_vwap ?? prevLast.curr_day_vwap,
+        prev_day_vwap: wsObj.prev_day_vwap ?? prevLast.prev_day_vwap
+      };
+    } else if (bucketTime > prevLast.time) {
+      // New candle bucket opened cleanly
+      updatedCandle = {
+        time: bucketTime,
+        open: liveBar.open,
+        high: liveBar.high,
+        low: liveBar.low,
+        close: liveBar.close,
+        volume: liveBar.volume || 1,
+        ist_time: formatIstTime(bucketTime, true),
+        curr_day_vwap: wsObj.curr_day_vwap ?? prevLast.curr_day_vwap,
+        prev_day_vwap: wsObj.prev_day_vwap ?? prevLast.prev_day_vwap
+      };
+      // Sync finalized previous closed bar cleanly in background once on bucket rollover
       loadStraddleData(true);
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [underlying, timeframe, selectedExpiry]);
+    }
+
+    if (updatedCandle) {
+      lastCandleBucketRef.current = updatedCandle;
+      barLookupRef.current[updatedCandle.time] = updatedCandle;
+      setLiveTickCandle(updatedCandle);
+      setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour12: true }));
+
+      candleSeriesRef.current.update({
+        time: updatedCandle.time,
+        open: updatedCandle.open,
+        high: updatedCandle.high,
+        low: updatedCandle.low,
+        close: updatedCandle.close
+      });
+      if (showPrevVwap && prevVwapSeriesRef.current && updatedCandle.prev_day_vwap != null) {
+        prevVwapSeriesRef.current.update({ time: updatedCandle.time, value: updatedCandle.prev_day_vwap });
+      }
+      if (showCurrVwap && currVwapSeriesRef.current && updatedCandle.curr_day_vwap != null) {
+        currVwapSeriesRef.current.update({ time: updatedCandle.time, value: updatedCandle.curr_day_vwap });
+      }
+      if (showVolume && volumeSeriesRef.current) {
+        volumeSeriesRef.current.update({
+          time: updatedCandle.time,
+          value: updatedCandle.volume,
+          color: updatedCandle.close >= updatedCandle.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)'
+        });
+      }
+    }
+  }, [straddleLive, underlying, timeframe, showPrevVwap, showCurrVwap, showVolume]);
 
   // 3. Initialize TradingView Lightweight Chart once
   useEffect(() => {
@@ -386,6 +495,9 @@ export default function StraddleAlgoPage({
     markers.sort((a, b) => a.time - b.time);
 
     barLookupRef.current = lookup;
+    if (candles.length > 0) {
+      lastCandleBucketRef.current = candles[candles.length - 1];
+    }
 
     candleSeriesRef.current.setData(candlePoints);
     prevVwapSeriesRef.current.setData(showPrevVwap ? prevVwapPoints : []);
@@ -403,11 +515,19 @@ export default function StraddleAlgoPage({
 
   const activeBar = useMemo(() => {
     if (hoveredBar) return hoveredBar;
+    if (liveTickCandle) return liveTickCandle;
     if (chartData?.candles?.length > 0) {
       return chartData.candles[chartData.candles.length - 1];
     }
     return null;
-  }, [hoveredBar, chartData]);
+  }, [hoveredBar, liveTickCandle, chartData]);
+
+  const wsObj = straddleLive?.[underlying];
+  const liveCeLtp = (wsObj?.ce_ltp > 0 ? wsObj.ce_ltp : null) ?? (chartData?.ce_token && ltpCache?.[chartData.ce_token]) ?? chartData?.ce_ltp;
+  const livePeLtp = (wsObj?.pe_ltp > 0 ? wsObj.pe_ltp : null) ?? (chartData?.pe_token && ltpCache?.[chartData.pe_token]) ?? chartData?.pe_ltp;
+  const liveStraddleLtp = (liveCeLtp > 0 && livePeLtp > 0) ? Number(liveCeLtp) + Number(livePeLtp) : (wsObj?.straddle_ltp || chartData?.straddle_ltp);
+  const liveCurrVwap = wsObj?.curr_day_vwap ?? chartData?.curr_day_vwap;
+  const livePrevVwap = wsObj?.prev_day_vwap ?? chartData?.prev_day_vwap;
 
   const currentCfg = algoState?.configs?.[underlying] || {
     underlying,
@@ -527,6 +647,12 @@ export default function StraddleAlgoPage({
                   </h1>
                   <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-200">
                     100% PAPER MODE • 1m VWAP
+                  </span>
+                  <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border flex items-center gap-1 ${
+                    wsConnected ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}>
+                    <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+                    <span>{wsConnected ? 'WS LIVE' : 'WS OFFLINE'}</span>
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 font-medium hidden sm:block">
@@ -648,10 +774,10 @@ export default function StraddleAlgoPage({
               ATM Straddle (CE + PE)
             </span>
             <span className="text-sm font-black font-mono text-blue-700">
-              ₹{chartData?.straddle_ltp ? Number(chartData.straddle_ltp).toFixed(2) : '--'}
+              ₹{liveStraddleLtp ? Number(liveStraddleLtp).toFixed(2) : '--'}
             </span>
             <span className="text-[10px] text-slate-500 font-mono block truncate">
-              CE ₹{chartData?.ce_ltp ?? '--'} + PE ₹{chartData?.pe_ltp ?? '--'}
+              CE ₹{liveCeLtp ? Number(liveCeLtp).toFixed(2) : '--'} + PE ₹{livePeLtp ? Number(livePeLtp).toFixed(2) : '--'}
             </span>
           </div>
 
@@ -660,7 +786,7 @@ export default function StraddleAlgoPage({
               Current Day VWAP (OC2)
             </span>
             <span className="text-sm font-black font-mono text-purple-900">
-              ₹{chartData?.curr_day_vwap ? Number(chartData.curr_day_vwap).toFixed(2) : '--'}
+              ₹{liveCurrVwap ? Number(liveCurrVwap).toFixed(2) : '--'}
             </span>
             <span className="text-[10px] text-purple-600 font-semibold block truncate">
               {chartData?.curr_day_label || 'Current Day'}
@@ -672,7 +798,7 @@ export default function StraddleAlgoPage({
               Prev Day VWAP (Anchored)
             </span>
             <span className="text-sm font-black font-mono text-orange-900">
-              ₹{chartData?.prev_day_vwap ? Number(chartData.prev_day_vwap).toFixed(2) : '--'}
+              ₹{livePrevVwap ? Number(livePrevVwap).toFixed(2) : '--'}
             </span>
             <span className="text-[10px] text-orange-600 font-semibold block truncate">
               From {chartData?.prev_day_label || 'Prev Working Day'}
@@ -980,13 +1106,18 @@ export default function StraddleAlgoPage({
                   </div>
                 </div>
                 <div className="text-[10px] text-slate-500">
-                  Entry: 2 consecutive 1m closes &lt; Curr VWAP (incl. 9:15+9:16) • Exit: 2 closes &gt; Curr VWAP
+                  Entry/Re-entry: 1st close &lt; VWAP + 2nd candle RED &amp; completely &lt; VWAP (High &lt; VWAP) • Exit: 2 closes &gt; VWAP
                 </div>
               </div>
             </div>
 
             {/* 2. Ongoing Active Paper Trade Card */}
-            {openTrade && (
+            {openTrade && (() => {
+              const curStrad = liveStraddleLtp > 0 ? Number(liveStraddleLtp) : Number(openTrade.current_straddle_price || openTrade.entry_straddle_price);
+              const enP = Number(openTrade.entry_straddle_price || 0);
+              const q = Number(openTrade.quantity || 0);
+              const liveOpenPnl = (openTrade.side === 'SELL' ? (enP - curStrad) : (curStrad - enP)) * q;
+              return (
               <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-4 shadow-md border border-slate-700 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -1003,16 +1134,16 @@ export default function StraddleAlgoPage({
                 <div className="grid grid-cols-3 gap-2 text-xs font-mono bg-white/5 p-2.5 rounded-xl border border-white/10">
                   <div>
                     <span className="text-[9px] text-slate-400 uppercase block font-sans">Entry</span>
-                    <span className="font-bold">₹{Number(openTrade.entry_straddle_price).toFixed(2)}</span>
+                    <span className="font-bold">₹{enP.toFixed(2)}</span>
                   </div>
                   <div>
                     <span className="text-[9px] text-slate-400 uppercase block font-sans">Current LTP</span>
-                    <span className="font-bold text-amber-300">₹{Number(openTrade.current_straddle_price || openTrade.entry_straddle_price).toFixed(2)}</span>
+                    <span className="font-bold text-amber-300">₹{curStrad.toFixed(2)}</span>
                   </div>
                   <div className="text-right">
                     <span className="text-[9px] text-slate-400 uppercase block font-sans">Live P&L</span>
-                    <span className={`font-black ${Number(openTrade.unrealized_pnl || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {Number(openTrade.unrealized_pnl || 0) >= 0 ? '+' : ''}₹{Number(openTrade.unrealized_pnl || 0).toFixed(2)}
+                    <span className={`font-black ${liveOpenPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {liveOpenPnl >= 0 ? '+' : ''}₹{liveOpenPnl.toFixed(2)}
                     </span>
                   </div>
                 </div>
@@ -1031,7 +1162,8 @@ export default function StraddleAlgoPage({
                   <span>Square Off {openTrade.underlying} Straddle (Paper)</span>
                 </button>
               </div>
-            )}
+              );
+            })()}
 
             {/* 3. Tabbed Section: 1-Min Candle Activity Log & Trade Ledger */}
             <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm flex flex-col">
@@ -1130,7 +1262,10 @@ export default function StraddleAlgoPage({
                   ) : (
                     displayedTrades.map((t) => {
                       const isClosed = t.status === 'CLOSED';
-                      const pnl = isClosed ? Number(t.realized_pnl || 0) : Number(t.unrealized_pnl || 0);
+                      const curLiveP = (!isClosed && liveStraddleLtp > 0) ? Number(liveStraddleLtp) : Number(t.current_straddle_price || t.entry_straddle_price);
+                      const pnl = isClosed
+                        ? Number(t.realized_pnl || 0)
+                        : ((t.side === 'SELL' ? (Number(t.entry_straddle_price) - curLiveP) : (curLiveP - Number(t.entry_straddle_price))) * Number(t.quantity || 0));
                       return (
                         <div key={t.id} className="p-2.5 rounded-xl border border-slate-200 bg-white text-[11px] space-y-1.5 shadow-2xs">
                           <div className="flex items-center justify-between gap-2">
@@ -1163,7 +1298,7 @@ export default function StraddleAlgoPage({
                                 {isClosed ? `Exit (${t.exit_time_ist})` : 'Live LTP'}
                               </span>
                               <strong>
-                                ₹{Number(isClosed ? t.exit_straddle_price : (t.current_straddle_price || t.entry_straddle_price)).toFixed(2)}
+                                ₹{Number(isClosed ? t.exit_straddle_price : curLiveP).toFixed(2)}
                               </strong>
                               {isClosed && t.exit_vwap ? (
                                 <span className="text-slate-400"> (VWAP ₹{Number(t.exit_vwap).toFixed(1)})</span>

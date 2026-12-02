@@ -500,6 +500,13 @@ class MarketEngine:
                 "legs": legs_detail
             })
 
+        straddle_live = {}
+        try:
+            from backend.straddle_algo import straddle_algo_service
+            straddle_live = straddle_algo_service.get_live_ws_snapshot()
+        except Exception:
+            pass
+
         return {
             "type": "MARKET_TICK",
             "timestamp": datetime.now().isoformat(),
@@ -529,6 +536,7 @@ class MarketEngine:
                 "last_tick_time": self.last_tick_time
             },
             "strategies": live_strats,
+            "straddle_live": straddle_live,
             "ltp_cache": self.symbol_ltp_cache,
             "server_health": self.get_current_server_health()
         }

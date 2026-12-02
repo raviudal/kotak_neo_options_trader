@@ -39,6 +39,7 @@ export default function App() {
   const [historicalStrategies, setHistoricalStrategies] = useState([]);
   const [serverHealth, setServerHealth] = useState(null);
   const [ltpCache, setLtpCache] = useState({});
+  const [straddleLive, setStraddleLive] = useState(null);
   
   // Modals
   const [kotakModalOpen, setKotakModalOpen] = useState(false);
@@ -122,6 +123,7 @@ export default function App() {
           if (data.strategies) setLiveStrategies(data.strategies);
           if (data.server_health) setServerHealth(data.server_health);
           if (data.ltp_cache) setLtpCache(data.ltp_cache);
+          if (data.straddle_live) setStraddleLive(data.straddle_live);
         } else if (data.type === 'STOP_LOSS_ALERT') {
           setActiveAlert(data);
           fetchStrategies(); // Refresh history
@@ -203,6 +205,8 @@ export default function App() {
         niftyData={niftyData}
         sensexData={sensexData}
         wsConnected={wsConnected}
+        straddleLive={straddleLive}
+        ltpCache={ltpCache}
       />
     );
   }
