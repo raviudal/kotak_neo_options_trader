@@ -73,6 +73,8 @@ class StraddleAlgoService:
         }
         # Cached VWAP baseline sums prior to the active minute for instant 1s live WS VWAP calculation
         self._vwap_bases: Dict[str, Dict[str, Any]] = {}
+        # Frozen past estimated 1m bars so morning/prev-day VWAP never shifts retroactively on live ticks
+        self._frozen_est_bars: Dict[Tuple[str, str, float, str, int], Dict[str, Any]] = {}
         # Latest live WebSocket snapshot payload per underlying (read every 0.5s by MarketEngine WS loop)
         self._live_ws_snapshot: Dict[str, Dict[str, Any]] = {}
         self._last_eval_wall: float = 0.0
@@ -515,7 +517,7 @@ class StraddleAlgoService:
                         for sym in ("NIFTY", "SENSEX"):
                             await asyncio.to_thread(self._refresh_ws_meta, sym)
             except Exception as e:
-                logger.debug(f"Straddle recorder/algo loop error: {e}")
+                logger.warning(f"Straddle recorder/algo loop error: {e}")
 
             await asyncio.sleep(1.0 if is_market_active else 5.0)
 
@@ -546,8 +548,9 @@ class StraddleAlgoService:
 
         tf_val = int(tf) if int(tf) in (1, 2, 3, 5, 10) else 1
 
-        # 1. Fetch real 1m index candles for recent trading days
-        sessions = self._fetch_yahoo_1m_sessions(yahoo_sym)
+        # 1. Fetch real 1m index candles for recent trading days (shallow copy so live fills never mutate cache)
+        raw_sessions = self._fetch_yahoo_1m_sessions(yahoo_sym)
+        sessions = {d: [dict(b) for b in bars] for d, bars in raw_sessions.items()}
         vol_profile = self._fetch_nse_volume_profile()
 
         now_ist = datetime.now(IST)
@@ -716,6 +719,8 @@ class StraddleAlgoService:
         recorded_count = 0
         estimated_count = 0
 
+        now_minute_ts = int(now_ist.replace(second=0, microsecond=0).timestamp())
+
         for day_idx, d_str in enumerate(selected_dates):
             is_prev = (prev_day_date is not None and d_str == prev_day_date)
             day_spot_bars = sessions[d_str]
@@ -742,6 +747,12 @@ class StraddleAlgoService:
                         "spot_close": float(rec["spot_close"] or b["close"]),
                         "is_recorded": True
                     })
+                    continue
+
+                f_key = (u, exp_code, float(atm_strike), d_str, int(ts))
+                if ts < now_minute_ts and f_key in self._frozen_est_bars:
+                    estimated_count += 1
+                    bars_1m.append(dict(self._frozen_est_bars[f_key]))
                     continue
 
                 estimated_count += 1
@@ -772,7 +783,7 @@ class StraddleAlgoService:
                 vol_share = (_bar_weight(b) / day_raw_w) * today_broker_vol
                 bar_vol = max(10, int(round(vol_share)))
 
-                bars_1m.append({
+                est_bar = {
                     "ts": ts,
                     "date": d_str,
                     "session": "PREV" if is_prev else "CURR",
@@ -785,7 +796,10 @@ class StraddleAlgoService:
                     "pe_close": pe_c,
                     "spot_close": round(b["close"], 2),
                     "is_recorded": False
-                })
+                }
+                if ts < now_minute_ts:
+                    self._frozen_est_bars[f_key] = dict(est_bar)
+                bars_1m.append(est_bar)
 
         # 7. Resample to selected timeframe (1, 2, 3, 5, 10 min aligned to 09:15 IST per day)
         if tf_val == 1:
@@ -1024,7 +1038,7 @@ class StraddleAlgoService:
             try:
                 self.evaluate_algo_for_underlying(u)
             except Exception as e:
-                logger.debug(f"Algo evaluation error for {u}: {e}")
+                logger.warning(f"Algo evaluation error for {u}: {e}")
 
     def evaluate_algo_for_underlying(self, underlying: str):
         """

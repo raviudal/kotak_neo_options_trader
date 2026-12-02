@@ -1,8 +1,10 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Dict, Any, List, Set, Optional
 from fastapi import WebSocket
 from backend.database import get_db
@@ -42,6 +44,7 @@ class MarketEngine:
         
         # In-memory Active Strategies for ultra-fast SL checks (<0.1ms)
         self.active_strategies: Dict[int, Dict[str, Any]] = {}
+        self._frontend_bundle_cache: tuple = (0.0, "")
         
         # In-memory Watchlist for strategy builder preview legs: {ws: [leg_dicts]}
         self.watched_preview_legs: Dict[WebSocket, List[Dict[str, Any]]] = {}
@@ -510,6 +513,7 @@ class MarketEngine:
         return {
             "type": "MARKET_TICK",
             "timestamp": datetime.now().isoformat(),
+            "frontend_bundle": self._get_frontend_bundle_name(),
             "is_live": self.is_live,
             "nifty": {
                 "symbol": "NIFTY 50",
@@ -540,6 +544,24 @@ class MarketEngine:
             "ltp_cache": self.symbol_ltp_cache,
             "server_health": self.get_current_server_health()
         }
+
+    def _get_frontend_bundle_name(self) -> str:
+        """Returns the current Vite entry JS filename (e.g. index-XYZ.js) for stale-tab detection."""
+        now_t = time.time()
+        if (now_t - self._frontend_bundle_cache[0]) < 30.0:
+            return self._frontend_bundle_cache[1]
+        bundle = ""
+        try:
+            idx_path = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
+            if idx_path.exists():
+                html = idx_path.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r'/assets/(index-[A-Za-z0-9_-]+\.js)', html)
+                if m:
+                    bundle = m.group(1)
+        except Exception:
+            pass
+        self._frontend_bundle_cache = (now_t, bundle)
+        return bundle
 
     def get_current_server_health(self) -> Dict[str, Any]:
         try:

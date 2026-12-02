@@ -95,6 +95,8 @@ export default function StraddleAlgoPage({
   const shouldFitContentRef = useRef(true);
   const lastCandleBucketRef = useRef(null);
   const lastWsSigRef = useRef('');
+  const lastRolloverBucketRef = useRef(0);
+  const liveTickCandleRef = useRef(null);
   const [liveTickCandle, setLiveTickCandle] = useState(null);
 
   // 1. Load expiries whenever underlying switches
@@ -152,6 +154,8 @@ export default function StraddleAlgoPage({
   useEffect(() => {
     shouldFitContentRef.current = true;
     lastCandleBucketRef.current = null;
+    lastRolloverBucketRef.current = 0;
+    liveTickCandleRef.current = null;
     setLiveTickCandle(null);
     loadStraddleData(false);
   }, [underlying, timeframe, selectedExpiry]);
@@ -234,34 +238,42 @@ export default function StraddleAlgoPage({
         prev_day_vwap: wsObj.prev_day_vwap ?? prevLast.prev_day_vwap
       };
       // Sync finalized previous closed bar cleanly in background once on bucket rollover
-      loadStraddleData(true);
+      if (lastRolloverBucketRef.current !== bucketTime) {
+        lastRolloverBucketRef.current = bucketTime;
+        loadStraddleData(true);
+      }
     }
 
-    if (updatedCandle) {
+    if (updatedCandle && updatedCandle.time >= prevLast.time) {
       lastCandleBucketRef.current = updatedCandle;
+      liveTickCandleRef.current = updatedCandle;
       barLookupRef.current[updatedCandle.time] = updatedCandle;
       setLiveTickCandle(updatedCandle);
       setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour12: true }));
 
-      candleSeriesRef.current.update({
-        time: updatedCandle.time,
-        open: updatedCandle.open,
-        high: updatedCandle.high,
-        low: updatedCandle.low,
-        close: updatedCandle.close
-      });
-      if (showPrevVwap && prevVwapSeriesRef.current && updatedCandle.prev_day_vwap != null) {
-        prevVwapSeriesRef.current.update({ time: updatedCandle.time, value: updatedCandle.prev_day_vwap });
-      }
-      if (showCurrVwap && currVwapSeriesRef.current && updatedCandle.curr_day_vwap != null) {
-        currVwapSeriesRef.current.update({ time: updatedCandle.time, value: updatedCandle.curr_day_vwap });
-      }
-      if (showVolume && volumeSeriesRef.current) {
-        volumeSeriesRef.current.update({
+      try {
+        candleSeriesRef.current.update({
           time: updatedCandle.time,
-          value: updatedCandle.volume,
-          color: updatedCandle.close >= updatedCandle.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)'
+          open: updatedCandle.open,
+          high: updatedCandle.high,
+          low: updatedCandle.low,
+          close: updatedCandle.close
         });
+        if (showPrevVwap && prevVwapSeriesRef.current && updatedCandle.prev_day_vwap != null) {
+          prevVwapSeriesRef.current.update({ time: updatedCandle.time, value: updatedCandle.prev_day_vwap });
+        }
+        if (showCurrVwap && currVwapSeriesRef.current && updatedCandle.curr_day_vwap != null) {
+          currVwapSeriesRef.current.update({ time: updatedCandle.time, value: updatedCandle.curr_day_vwap });
+        }
+        if (showVolume && volumeSeriesRef.current) {
+          volumeSeriesRef.current.update({
+            time: updatedCandle.time,
+            value: updatedCandle.volume,
+            color: updatedCandle.close >= updatedCandle.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)'
+          });
+        }
+      } catch (wsChartErr) {
+        console.warn('Live WS chart update skipped:', wsChartErr?.message || wsChartErr);
       }
     }
   }, [straddleLive, underlying, timeframe, showPrevVwap, showCurrVwap, showVolume]);
@@ -384,20 +396,34 @@ export default function StraddleAlgoPage({
     return Array.isArray(chartData?.trades) ? chartData.trades : [];
   }, [algoState, chartData, underlying]);
 
-  // 4. Push updated candles, VWAPs, and Entry/Exit annotations into Lightweight Charts
+  // 4. Push updated candles & VWAPs into Lightweight Charts (preserve newer live WS bar)
   useEffect(() => {
     if (!chartData || !Array.isArray(chartData.candles) || !candleSeriesRef.current) return;
 
-    const candles = chartData.candles;
+    const candles = chartData.candles.map((c) => ({ ...c }));
+    const liveCur = liveTickCandleRef.current;
+    if (candles.length > 0 && liveCur) {
+      const last = candles[candles.length - 1];
+      if (liveCur.time === last.time) {
+        candles[candles.length - 1] = {
+          ...last,
+          high: Math.max(last.high, liveCur.high),
+          low: Math.min(last.low, liveCur.low),
+          close: liveCur.close,
+          volume: Math.max(last.volume || 0, liveCur.volume || 0),
+          curr_day_vwap: liveCur.curr_day_vwap ?? last.curr_day_vwap,
+          prev_day_vwap: liveCur.prev_day_vwap ?? last.prev_day_vwap
+        };
+      } else if (liveCur.time > last.time) {
+        candles.push({ ...liveCur });
+      }
+    }
+
     const lookup = {};
     const candlePoints = [];
     const prevVwapPoints = [];
     const currVwapPoints = [];
     const volPoints = [];
-    const markers = [];
-
-    let markedPrevStart = false;
-    let markedCurrStart = false;
 
     for (const c of candles) {
       lookup[c.time] = c;
@@ -423,7 +449,34 @@ export default function StraddleAlgoPage({
           color: isUp ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)'
         });
       }
+    }
 
+    barLookupRef.current = lookup;
+    if (candles.length > 0) {
+      lastCandleBucketRef.current = candles[candles.length - 1];
+    }
+
+    candleSeriesRef.current.setData(candlePoints);
+    prevVwapSeriesRef.current.setData(showPrevVwap ? prevVwapPoints : []);
+    currVwapSeriesRef.current.setData(showCurrVwap ? currVwapPoints : []);
+    volumeSeriesRef.current.setData(showVolume ? volPoints : []);
+
+    if (shouldFitContentRef.current && chartInstanceRef.current) {
+      chartInstanceRef.current.timeScale().fitContent();
+      shouldFitContentRef.current = false;
+    }
+  }, [chartData, showPrevVwap, showCurrVwap, showVolume]);
+
+  // 4b. Update session & entry/exit markers independently without resetting candle series
+  useEffect(() => {
+    if (!chartData || !Array.isArray(chartData.candles) || !markersPluginRef.current) return;
+
+    const candles = chartData.candles;
+    const markers = [];
+    let markedPrevStart = false;
+    let markedCurrStart = false;
+
+    for (const c of candles) {
       if (!markedPrevStart && c.session === 'PREV') {
         markedPrevStart = true;
         markers.push({
@@ -446,7 +499,6 @@ export default function StraddleAlgoPage({
       }
     }
 
-    // Helper: Snap 1m entry/exit timestamp onto the closest matching bucket timestamp in displayed candles
     const snapToCandleTime = (ts) => {
       if (!candles.length || !ts) return null;
       let matchTime = null;
@@ -491,27 +543,9 @@ export default function StraddleAlgoPage({
       }
     }
 
-    // Strictly sort markers chronologically (required by Lightweight Charts)
     markers.sort((a, b) => a.time - b.time);
-
-    barLookupRef.current = lookup;
-    if (candles.length > 0) {
-      lastCandleBucketRef.current = candles[candles.length - 1];
-    }
-
-    candleSeriesRef.current.setData(candlePoints);
-    prevVwapSeriesRef.current.setData(showPrevVwap ? prevVwapPoints : []);
-    currVwapSeriesRef.current.setData(showCurrVwap ? currVwapPoints : []);
-    volumeSeriesRef.current.setData(showVolume ? volPoints : []);
-    if (markersPluginRef.current) {
-      markersPluginRef.current.setMarkers(markers);
-    }
-
-    if (shouldFitContentRef.current && chartInstanceRef.current) {
-      chartInstanceRef.current.timeScale().fitContent();
-      shouldFitContentRef.current = false;
-    }
-  }, [chartData, displayedTrades, showPrevVwap, showCurrVwap, showVolume, showTradeMarkers]);
+    markersPluginRef.current.setMarkers(markers);
+  }, [chartData, displayedTrades, showTradeMarkers]);
 
   const activeBar = useMemo(() => {
     if (hoveredBar) return hoveredBar;

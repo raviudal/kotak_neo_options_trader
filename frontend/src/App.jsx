@@ -40,6 +40,7 @@ export default function App() {
   const [serverHealth, setServerHealth] = useState(null);
   const [ltpCache, setLtpCache] = useState({});
   const [straddleLive, setStraddleLive] = useState(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   
   // Modals
   const [kotakModalOpen, setKotakModalOpen] = useState(false);
@@ -124,6 +125,15 @@ export default function App() {
           if (data.server_health) setServerHealth(data.server_health);
           if (data.ltp_cache) setLtpCache(data.ltp_cache);
           if (data.straddle_live) setStraddleLive(data.straddle_live);
+          if (data.frontend_bundle) {
+            try {
+              const scripts = Array.from(document.querySelectorAll('script[src*="/assets/index-"]'));
+              const activeScript = scripts.map((s) => s.getAttribute('src') || '').find(Boolean) || '';
+              if (activeScript && !activeScript.includes(data.frontend_bundle)) {
+                setUpdateAvailable(true);
+              }
+            } catch {}
+          }
         } else if (data.type === 'STOP_LOSS_ALERT') {
           setActiveAlert(data);
           fetchStrategies(); // Refresh history
@@ -198,21 +208,38 @@ export default function App() {
   const isPaperMode = tradingMode === 'PAPER';
   const isKotakLocked = !isPaperMode && !kotakStatus?.is_connected;
 
+  const updateBanner = updateAvailable ? (
+    <div className="bg-amber-500 text-slate-950 px-4 py-1.5 text-xs font-bold flex items-center justify-center gap-3 z-50 border-b border-amber-600 shadow-xs">
+      <span>A newer version of NeoTrader has been deployed on the server.</span>
+      <button
+        type="button"
+        onClick={() => window.location.reload()}
+        className="px-2.5 py-0.5 rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer font-mono text-[11px]"
+      >
+        Reload Now
+      </button>
+    </div>
+  ) : null;
+
   if (activePage === 'STRADDLE_ALGO') {
     return (
-      <StraddleAlgoPage
-        onBack={() => navigateToPage('TERMINAL')}
-        niftyData={niftyData}
-        sensexData={sensexData}
-        wsConnected={wsConnected}
-        straddleLive={straddleLive}
-        ltpCache={ltpCache}
-      />
+      <>
+        {updateBanner}
+        <StraddleAlgoPage
+          onBack={() => navigateToPage('TERMINAL')}
+          niftyData={niftyData}
+          sensexData={sensexData}
+          wsConnected={wsConnected}
+          straddleLive={straddleLive}
+          ltpCache={ltpCache}
+        />
+      </>
     );
   }
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-800 flex flex-col font-sans relative selection:bg-blue-100">
+      {updateBanner}
       
       {/* Top Navigation */}
       <Navbar
