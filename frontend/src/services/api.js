@@ -98,6 +98,7 @@ export const api = {
   getStrikes: (expiry, underlying = "NIFTY") => apiRequest(`/api/market/strikes?underlying=${encodeURIComponent(underlying)}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
   getOptionChain: (expiry, underlying = "NIFTY", count = 10) => apiRequest(`/api/market/chain?underlying=${encodeURIComponent(underlying)}&count=${count}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
   getOptionQuote: (underlying, expiry, strike, option_type) => apiRequest(`/api/market/option-quote?underlying=${encodeURIComponent(underlying)}&strike=${encodeURIComponent(strike)}&option_type=${encodeURIComponent(option_type)}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
+  getStraddleAlgoChart: (underlying = "NIFTY", tf = 1, expiry = "") => apiRequest(`/api/algo/straddle/chart?underlying=${encodeURIComponent(underlying)}&tf=${encodeURIComponent(tf)}${expiry ? `&expiry=${encodeURIComponent(expiry)}` : ''}`),
   refreshMaster: () => apiRequest("/api/market/refresh-master", { method: "POST" }),
 
   // System & Server Health

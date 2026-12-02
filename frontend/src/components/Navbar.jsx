@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, Activity, Key, LogOut, Smartphone, CheckCircle2, AlertTriangle, RefreshCw, BookOpen, Server } from 'lucide-react';
+import { ShieldCheck, Activity, Key, LogOut, Smartphone, CheckCircle2, AlertTriangle, RefreshCw, BookOpen, Server, BarChart2 } from 'lucide-react';
 
 export default function Navbar({ 
   user, 
@@ -9,6 +9,7 @@ export default function Navbar({
   serverHealth,
   tradingMode = 'LIVE',
   onToggleTradingMode,
+  onOpenStraddleAlgo,
   onOpenKotakModal, 
   onOpen2FAModal, 
   onOpenOrderBook,
@@ -105,6 +106,19 @@ export default function Navbar({
               </>
             )}
           </button>
+
+          {/* Straddle Algo Page Link */}
+          {onOpenStraddleAlgo && (
+            <button
+              onClick={onOpenStraddleAlgo}
+              title="Open ATM Straddle Algo Workbench"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 shadow-sm transition-all text-xs font-bold cursor-pointer"
+            >
+              <BarChart2 className="w-3.5 h-3.5 text-purple-600" />
+              <span className="sm:hidden">Algo</span>
+              <span className="hidden sm:inline">Straddle Algo</span>
+            </button>
+          )}
 
           {/* Order Book Button */}
           <button

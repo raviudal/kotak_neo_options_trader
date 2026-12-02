@@ -59,6 +59,15 @@ async def lifespan(app: FastAPI):
     background_tasks.add(task)
     task.add_done_callback(background_tasks.discard)
 
+    # Start Straddle Algo 1-min forward candle recorder
+    try:
+        from backend.straddle_algo import straddle_algo_service
+        straddle_task = asyncio.create_task(straddle_algo_service.start_recorder_loop())
+        background_tasks.add(straddle_task)
+        straddle_task.add_done_callback(background_tasks.discard)
+    except Exception as e:
+        logger.warning(f"Could not start Straddle Algo recorder: {e}")
+
     # Ensure token master is loaded and updated for today at server start
     try:
         from backend.instrument_master import InstrumentMaster
@@ -70,6 +79,11 @@ async def lifespan(app: FastAPI):
 
     yield
     market_engine.is_running = False
+    try:
+        from backend.straddle_algo import straddle_algo_service
+        straddle_algo_service.is_running = False
+    except Exception:
+        pass
 
 app = FastAPI(title="Kotak Neo Nifty Options Engine", lifespan=lifespan)
 
@@ -693,6 +707,22 @@ def get_option_chain(
     snapshot["underlying"] = u
 
     return snapshot
+
+@app.get("/api/algo/straddle/chart")
+def get_straddle_algo_chart(
+    underlying: str = Query("NIFTY"),
+    tf: int = Query(1),
+    expiry: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user)
+):
+    """Returns 9:15-open anchored ATM straddle OHLCV + Previous-Day Anchored VWAP + Current-Day VWAP (oc2)"""
+    from backend.straddle_algo import straddle_algo_service
+    return straddle_algo_service.get_straddle_chart_data(
+        underlying=underlying,
+        tf=tf,
+        expiry_code=expiry,
+        user_id=user["id"]
+    )
 
 @app.get("/api/market/option-quote")
 def get_single_option_quote(

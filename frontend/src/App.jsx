@@ -10,6 +10,7 @@ import ActivePositions from './components/ActivePositions';
 import OptionChain from './components/OptionChain';
 import OrderBookModal from './components/OrderBookModal';
 import ServerInfoModal from './components/ServerInfoModal';
+import StraddleAlgoPage from './components/StraddleAlgoPage';
 import { MarketWebSocket } from './services/websocket';
 import { api } from './services/api';
 import { AlertTriangle, Table, Layers, Activity, Lock, BookOpen, Shield, Zap } from 'lucide-react';
@@ -51,6 +52,26 @@ export default function App() {
 
   // Terminal Mode: 'HEDGED' (Strategy Builder) | 'NAKED' (Single Option with instant SL)
   const [tradingTab, setTradingTab] = useState('HEDGED');
+
+  // Top-level Page Router ('TERMINAL' | 'STRADDLE_ALGO') via URL hash
+  const [activePage, setActivePage] = useState(() => (
+    typeof window !== 'undefined' && window.location.hash === '#/straddle-algo' ? 'STRADDLE_ALGO' : 'TERMINAL'
+  ));
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActivePage(window.location.hash === '#/straddle-algo' ? 'STRADDLE_ALGO' : 'TERMINAL');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const navigateToPage = (page) => {
+    setActivePage(page);
+    if (typeof window !== 'undefined') {
+      window.location.hash = page === 'STRADDLE_ALGO' ? '#/straddle-algo' : '';
+    }
+  };
 
   // Top Mode Switcher: 'LIVE' (Real Kotak Broker Orders) | 'PAPER' (Simulated with live WebSockets)
   const [tradingMode, setTradingMode] = useState(() => {
@@ -175,6 +196,17 @@ export default function App() {
   const isPaperMode = tradingMode === 'PAPER';
   const isKotakLocked = !isPaperMode && !kotakStatus?.is_connected;
 
+  if (activePage === 'STRADDLE_ALGO') {
+    return (
+      <StraddleAlgoPage
+        onBack={() => navigateToPage('TERMINAL')}
+        niftyData={niftyData}
+        sensexData={sensexData}
+        wsConnected={wsConnected}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-800 flex flex-col font-sans relative selection:bg-blue-100">
       
@@ -187,6 +219,7 @@ export default function App() {
         serverHealth={serverHealth}
         tradingMode={tradingMode}
         onToggleTradingMode={() => handleSetTradingMode(tradingMode === 'LIVE' ? 'PAPER' : 'LIVE')}
+        onOpenStraddleAlgo={() => navigateToPage('STRADDLE_ALGO')}
         onOpenKotakModal={() => setKotakModalOpen(true)}
         onOpen2FAModal={() => setTwoFAModalOpen(true)}
         onOpenOrderBook={() => setOrderBookOpen(true)}

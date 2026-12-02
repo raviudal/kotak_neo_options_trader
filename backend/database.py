@@ -139,6 +139,41 @@ def init_db():
         );
         """)
 
+        # 7. Straddle Algo 1-Minute Candles Store (records live CE+PE OHLCV bars forward in time)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_candles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            underlying TEXT NOT NULL,
+            expiry_code TEXT NOT NULL,
+            strike REAL NOT NULL,
+            candle_ts INTEGER NOT NULL,
+            candle_date TEXT NOT NULL,
+            ce_open REAL,
+            ce_high REAL,
+            ce_low REAL,
+            ce_close REAL,
+            ce_vol INTEGER DEFAULT 0,
+            pe_open REAL,
+            pe_high REAL,
+            pe_low REAL,
+            pe_close REAL,
+            pe_vol INTEGER DEFAULT 0,
+            straddle_open REAL NOT NULL,
+            straddle_high REAL NOT NULL,
+            straddle_low REAL NOT NULL,
+            straddle_close REAL NOT NULL,
+            straddle_vol INTEGER DEFAULT 0,
+            spot_open REAL DEFAULT 0,
+            spot_close REAL DEFAULT 0,
+            source TEXT DEFAULT 'LIVE_RECORDER',
+            UNIQUE(underlying, expiry_code, strike, candle_ts)
+        );
+        """)
+        cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_straddle_candles_lookup
+        ON straddle_candles (underlying, expiry_code, strike, candle_date, candle_ts);
+        """)
+
         # Strategy and leg columns migrations
         for alter_sql in [
             "ALTER TABLE strategy_legs ADD COLUMN execution_status TEXT DEFAULT 'PENDING';",
