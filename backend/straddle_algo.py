@@ -47,8 +47,79 @@ class StraddleAlgoService:
         self._static_ip_cache: Optional[str] = None
         self._order_rate_lock = threading.Lock()
         self._order_timestamps: List[float] = []
-        # Ensure zero stale option candles remain stored on disk
+        self._last_reset_date: Optional[str] = None
+        # Ensure zero stale option candles remain stored on disk & clean up stale prior-day logs/state
         self._purge_stored_option_candles()
+        self._run_nightly_reset_if_needed()
+
+    def _is_waiting_for_0916(self, now_ist: Optional[datetime] = None) -> bool:
+        """
+        On trading weekdays (Mon-Fri), stays in WAITING state from 00:00 IST until 09:15:59 IST.
+        Before 09:16:00 IST, today's ATM strike is NOT decided, previous day's ATM chart is NOT
+        plotted, and algo rules do NOT evaluate. Once >= 09:16:00 IST arrives, today's 09:15 Open
+        locks the ATM strike and the chart + autonomous rules activate.
+        """
+        dt = now_ist or datetime.now(IST)
+        if dt.weekday() >= 5:
+            return False
+        hhmm = dt.hour * 100 + dt.minute
+        return hhmm < 916
+
+    def _run_nightly_reset_if_needed(self, now_ist: Optional[datetime] = None) -> bool:
+        """
+        Nightly Daily Refresh (runs automatically at 00:00 IST every night and on first startup
+        of a new calendar date):
+        - Closes any stale open trades left over from a previous session via EOD cutoff.
+        - Clears all in-memory chart candle caches, VWAP baselines, quote caches & WS snapshots.
+        - Purges prior-day `straddle_algo_logs` rows so each day starts with a clean log pane.
+        - Resets stale daily streaks, last_eval_candle_ts & previous expiry_code in config.
+        - Strictly PRESERVES `straddle_algo_trades` (for Past Performance P&L) and
+          `algo_order_audit_log` (for 5-year SEBI audit retention).
+        """
+        dt = now_ist or datetime.now(IST)
+        today_str, today_start_ts, _ = self._today_bounds_ist(dt)
+        if self._last_reset_date == today_str:
+            return False
+
+        for sym in ("NIFTY", "SENSEX"):
+            try:
+                self.enforce_intraday_cutoff_for_underlying(sym)
+            except Exception:
+                pass
+
+        self._mem_candles.clear()
+        self._hist_sync_meta.clear()
+        self._index_quote_cache.clear()
+        self._opt_quote_cache.clear()
+        self._last_broker_vol.clear()
+        self._vwap_bases.clear()
+        self._live_ws_snapshot.clear()
+
+        try:
+            with get_db() as conn:
+                conn.execute("DELETE FROM straddle_algo_logs WHERE candle_date != ?", (today_str,))
+                conn.execute("""
+                    UPDATE straddle_algo_config
+                    SET position_status = 'FLAT',
+                        below_vwap_streak = 0,
+                        above_vwap_streak = 0,
+                        last_eval_candle_ts = 0,
+                        expiry_code = '',
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE last_eval_candle_ts < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM straddle_algo_trades t
+                          WHERE t.underlying = straddle_algo_config.underlying
+                            AND t.status = 'OPEN'
+                      )
+                """, (today_start_ts,))
+                conn.commit()
+        except Exception as e:
+            logger.warning(f"Nightly reset DB cleanup error: {e}")
+
+        self._last_reset_date = today_str
+        logger.info(f"Straddle Algo nightly reset completed for {today_str} (chart cache & old logs refreshed; trade ledger & SEBI audit preserved).")
+        return True
 
     @classmethod
     def get_instance(cls) -> "StraddleAlgoService":
@@ -500,17 +571,20 @@ class StraddleAlgoService:
 
         broker_atp = float(cur_bar.get("broker_atp") or 0.0) if cur_bar else float(prev_snap.get("broker_atp") or 0.0)
 
+        now_ist = datetime.now(IST)
+        is_waiting = self._is_waiting_for_0916(now_ist)
         self._live_ws_snapshot[u] = {
             "underlying": u,
-            "expiry_code": cur_bar["expiry_code"] if cur_bar else prev_snap.get("expiry_code", ""),
-            "atm_strike": int(cur_bar["strike"]) if cur_bar else prev_snap.get("atm_strike", 0),
-            "ce_ltp": eff_ce,
-            "pe_ltp": eff_pe,
-            "straddle_ltp": eff_strad,
-            "broker_atp": broker_atp,
-            "curr_day_vwap": curr_vwap if curr_vwap is not None else prev_snap.get("curr_day_vwap"),
-            "prev_day_vwap": prev_vwap if prev_vwap is not None else prev_snap.get("prev_day_vwap"),
-            "live_bar": {
+            "waiting_for_0916": is_waiting,
+            "expiry_code": "" if is_waiting else (cur_bar["expiry_code"] if cur_bar else prev_snap.get("expiry_code", "")),
+            "atm_strike": None if is_waiting else (int(cur_bar["strike"]) if cur_bar else prev_snap.get("atm_strike", 0)),
+            "ce_ltp": 0.0 if is_waiting else eff_ce,
+            "pe_ltp": 0.0 if is_waiting else eff_pe,
+            "straddle_ltp": 0.0 if is_waiting else eff_strad,
+            "broker_atp": 0.0 if is_waiting else broker_atp,
+            "curr_day_vwap": None if is_waiting else (curr_vwap if curr_vwap is not None else prev_snap.get("curr_day_vwap")),
+            "prev_day_vwap": None if is_waiting else (prev_vwap if prev_vwap is not None else prev_snap.get("prev_day_vwap")),
+            "live_bar": None if is_waiting else ({
                 "time": int(cur_bar["candle_ts"]),
                 "open": float(cur_bar["straddle_open"]),
                 "high": float(cur_bar["straddle_high"]),
@@ -520,7 +594,7 @@ class StraddleAlgoService:
                 "ce_close": float(cur_bar["ce_close"]),
                 "pe_close": float(cur_bar["pe_close"]),
                 "spot_close": float(cur_bar.get("spot_close") or 0.0)
-            } if cur_bar else prev_snap.get("live_bar"),
+            } if cur_bar else prev_snap.get("live_bar")),
             "config": cfg,
             "pnl": summary[u],
             "last_log_id": last_log_id,
@@ -658,10 +732,14 @@ class StraddleAlgoService:
             is_market_active = False
             try:
                 now_ist = datetime.now(IST)
+                # Nightly refresh at 00:00 IST (clears stale chart candles & old logs cleanly)
+                await asyncio.to_thread(self._run_nightly_reset_if_needed, now_ist)
+
                 is_weekday = now_ist.weekday() < 5
                 hhmm = now_ist.hour * 100 + now_ist.minute
 
-                if is_weekday and 915 <= hhmm <= 1529:
+                # Wait until 09:16 IST on weekdays before locking ATM strike, plotting chart, or fetching options
+                if is_weekday and 916 <= hhmm <= 1529:
                     is_market_active = True
                     manager = KotakNeoManager.get_instance(1)
                     if manager.is_connected or manager.consumer_key:
@@ -805,6 +883,39 @@ class StraddleAlgoService:
 
         now_ist = datetime.now(IST)
         today_str = now_ist.strftime("%Y-%m-%d")
+        self._run_nightly_reset_if_needed(now_ist)
+
+        # Hold in WAITING state before 09:16 IST on trading days: do NOT calculate ATM or plot yesterday's ATM chart
+        if self._is_waiting_for_0916(now_ist):
+            master = InstrumentMaster.get_instance()
+            exps = master.get_sorted_expiries(underlying=u)
+            exp_code = expiry_code if expiry_code else (exps[0]["code"] if exps else "")
+            exp_display = exp_code
+            for e in exps:
+                if e["code"] == exp_code:
+                    exp_display = e.get("display") or exp_code
+                    break
+            return {
+                "status": "waiting",
+                "waiting_for_0916": True,
+                "underlying": u,
+                "tf": tf_val,
+                "expiry_code": exp_code,
+                "expiry_display": exp_display,
+                "atm_strike": None,
+                "lot_size": 20 if is_sensex else 65,
+                "message": "Waiting for 09:16 IST to lock today's 09:15 ATM strike. Previous day ATM chart is hidden until 09:16 IST.",
+                "trades": self._get_trades_for_dates(u, [today_str]),
+                "candles": [],
+                "data_stats": {
+                    "total_1m_bars": 0,
+                    "recorded_1m_bars": 0,
+                    "estimated_1m_bars": 0,
+                    "prev_day_bars": 0,
+                    "curr_day_bars": 0,
+                    "displayed_bars": 0
+                }
+            }
 
         # 1. Resolve live Spot & 09:15 Open directly from Kotak Neo Quotes
         idx_q = self._get_live_index_quote(u, user_id=user_id)
@@ -1479,6 +1590,10 @@ class StraddleAlgoService:
             return
 
         with lock:
+            now_ist = datetime.now(IST)
+            if self._is_waiting_for_0916(now_ist):
+                return
+
             cfg = self._get_config_row(u)
             if not cfg.get("is_running"):
                 return
@@ -1795,29 +1910,31 @@ class StraddleAlgoService:
             now_ist = datetime.now(IST)
             now_ts = int(time.time())
             hhmm = now_ist.hour * 100 + now_ist.minute
-            baseline_ts = int(cfg.get("last_eval_candle_ts") or 0)
+            is_waiting = self._is_waiting_for_0916(now_ist)
+            baseline_ts = 0 if is_waiting else int(cfg.get("last_eval_candle_ts") or 0)
 
-            chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val or None, user_id=1)
-            closed_curr = [
-                c for c in (chart_res.get("candles") or [])
-                if c.get("session") == "CURR" and c.get("curr_day_vwap") is not None and (int(c["time"]) + 60) <= now_ts
-            ]
+            if not is_waiting:
+                chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val or None, user_id=1)
+                closed_curr = [
+                    c for c in (chart_res.get("candles") or [])
+                    if c.get("session") == "CURR" and c.get("curr_day_vwap") is not None and (int(c["time"]) + 60) <= now_ts
+                ]
 
-            if hhmm >= 917 and closed_curr:
-                latest_closed = closed_curr[-1]
-                today_0915_ts = int(now_ist.replace(hour=9, minute=15, second=0, microsecond=0).timestamp())
-                if baseline_ts < today_0915_ts:
-                    baseline_ts = int(latest_closed["time"])
-                    self._insert_algo_log(
-                        u, baseline_ts, latest_closed["ist_time"], latest_closed["date"],
-                        float(chart_res.get("atm_strike") or 0),
-                        float(latest_closed["open"]), float(latest_closed["high"]),
-                        float(latest_closed["low"]), float(latest_closed["close"]),
-                        float(latest_closed["curr_day_vwap"]),
-                        cfg.get("position_status", "FLAT"), cfg.get("position_status", "FLAT"),
-                        0, 0, "ALGO_STARTED",
-                        f"Started {u} Straddle Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot) anchored at 09:15 ATM {chart_res.get('atm_strike')}. Auto square-off at 15:15 IST."
-                    )
+                if hhmm >= 917 and closed_curr:
+                    latest_closed = closed_curr[-1]
+                    today_0915_ts = int(now_ist.replace(hour=9, minute=15, second=0, microsecond=0).timestamp())
+                    if baseline_ts < today_0915_ts:
+                        baseline_ts = int(latest_closed["time"])
+                        self._insert_algo_log(
+                            u, baseline_ts, latest_closed["ist_time"], latest_closed["date"],
+                            float(chart_res.get("atm_strike") or 0),
+                            float(latest_closed["open"]), float(latest_closed["high"]),
+                            float(latest_closed["low"]), float(latest_closed["close"]),
+                            float(latest_closed["curr_day_vwap"]),
+                            cfg.get("position_status", "FLAT"), cfg.get("position_status", "FLAT"),
+                            0, 0, "ALGO_STARTED",
+                            f"Started {u} Straddle Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot) anchored at 09:15 ATM {chart_res.get('atm_strike')}. Auto square-off at 15:15 IST."
+                        )
 
             with get_db() as conn:
                 conn.execute("""
@@ -1924,6 +2041,9 @@ class StraddleAlgoService:
             now_ist = datetime.now(IST)
             hhmm = now_ist.hour * 100 + now_ist.minute
             open_trade = self._get_open_trade(u)
+
+            if not open_trade and self._is_waiting_for_0916(now_ist):
+                raise ValueError("Waiting until 09:16 IST to lock today's ATM strike. Entries open after 09:16 IST.")
 
             # Enforce 3:15 PM IST cutoff on new manual entries
             if not open_trade and act in ("SELL", "BUY") and now_ist.weekday() < 5 and hhmm >= 1515:
@@ -2082,10 +2202,135 @@ class StraddleAlgoService:
             raise ValueError("Trade is already closed")
         return self.place_manual_trade(trade["underlying"], "EXIT", trade["lots"], trade["expiry_code"])
 
+    def get_past_performance(self, days: int = 30, underlying: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Aggregates Past Performance P&L across closed straddle trades (summary KPIs,
+        day-by-day realized P&L breakdown, and historical closed trade ledger).
+        """
+        now_ist = datetime.now(IST)
+        u_filter = underlying.upper() if underlying and underlying.upper() in ("NIFTY", "SENSEX") else None
+        days_val = int(days) if days is not None else 30
+
+        clauses = ["status = 'CLOSED'"]
+        params: List[Any] = []
+        if u_filter:
+            clauses.append("underlying = ?")
+            params.append(u_filter)
+        if days_val > 0:
+            start_dt = (now_ist - timedelta(days=max(0, days_val - 1))).replace(hour=0, minute=0, second=0, microsecond=0)
+            clauses.append("entry_ts >= ?")
+            params.append(int(start_dt.timestamp()))
+
+        where_sql = f"WHERE {' AND '.join(clauses)}"
+        with get_db() as conn:
+            rows = [
+                dict(r) for r in conn.execute(
+                    f"SELECT * FROM straddle_algo_trades {where_sql} ORDER BY entry_ts DESC, id DESC LIMIT 500",
+                    params
+                ).fetchall()
+            ]
+
+        total_pnl = 0.0
+        nifty_pnl = 0.0
+        sensex_pnl = 0.0
+        paper_pnl = 0.0
+        real_pnl = 0.0
+        wins = 0
+        losses = 0
+        best_pnl: Optional[float] = None
+        worst_pnl: Optional[float] = None
+        day_map: Dict[str, Dict[str, Any]] = {}
+
+        for tr in rows:
+            pnl = round(float(tr.get("realized_pnl") or 0.0), 2)
+            sym = str(tr.get("underlying") or "NIFTY").upper()
+            t_mode = str(tr.get("trade_mode") or ("PAPER" if tr.get("is_paper", 1) else "REAL")).upper()
+            entry_dt = datetime.fromtimestamp(int(tr.get("entry_ts") or 0), tz=IST)
+            day_key = entry_dt.strftime("%Y-%m-%d")
+            day_label = entry_dt.strftime("%a, %d %b %Y")
+            tr["trade_date"] = day_key
+            tr["trade_date_label"] = entry_dt.strftime("%d %b %Y")
+
+            total_pnl += pnl
+            if sym == "SENSEX":
+                sensex_pnl += pnl
+            else:
+                nifty_pnl += pnl
+            if t_mode == "REAL":
+                real_pnl += pnl
+            else:
+                paper_pnl += pnl
+
+            if pnl > 0:
+                wins += 1
+            elif pnl < 0:
+                losses += 1
+            best_pnl = pnl if best_pnl is None else max(best_pnl, pnl)
+            worst_pnl = pnl if worst_pnl is None else min(worst_pnl, pnl)
+
+            bucket = day_map.get(day_key)
+            if not bucket:
+                bucket = {
+                    "date": day_key,
+                    "date_label": day_label,
+                    "nifty_pnl": 0.0,
+                    "sensex_pnl": 0.0,
+                    "combined_pnl": 0.0,
+                    "trades_count": 0,
+                    "wins": 0,
+                    "losses": 0,
+                }
+                day_map[day_key] = bucket
+
+            bucket["combined_pnl"] = round(bucket["combined_pnl"] + pnl, 2)
+            if sym == "SENSEX":
+                bucket["sensex_pnl"] = round(bucket["sensex_pnl"] + pnl, 2)
+            else:
+                bucket["nifty_pnl"] = round(bucket["nifty_pnl"] + pnl, 2)
+            bucket["trades_count"] += 1
+            if pnl > 0:
+                bucket["wins"] += 1
+            elif pnl < 0:
+                bucket["losses"] += 1
+
+        days_breakdown = []
+        for dk in sorted(day_map.keys(), reverse=True):
+            b = day_map[dk]
+            cnt = b["trades_count"]
+            b["win_rate"] = round((b["wins"] / cnt) * 100.0, 1) if cnt > 0 else 0.0
+            days_breakdown.append(b)
+
+        total_trades = len(rows)
+        return {
+            "status": "success",
+            "days": days_val,
+            "underlying": u_filter or "ALL",
+            "summary": {
+                "total_realized_pnl": round(total_pnl, 2),
+                "nifty_pnl": round(nifty_pnl, 2),
+                "sensex_pnl": round(sensex_pnl, 2),
+                "paper_pnl": round(paper_pnl, 2),
+                "real_pnl": round(real_pnl, 2),
+                "total_trades": total_trades,
+                "winning_trades": wins,
+                "losing_trades": losses,
+                "win_rate": round((wins / total_trades) * 100.0, 1) if total_trades > 0 else 0.0,
+                "avg_trade_pnl": round(total_pnl / total_trades, 2) if total_trades > 0 else 0.0,
+                "best_trade_pnl": round(best_pnl, 2) if best_pnl is not None else 0.0,
+                "worst_trade_pnl": round(worst_pnl, 2) if worst_pnl is not None else 0.0,
+            },
+            "days_breakdown": days_breakdown,
+            "trades": rows[:250],
+        }
+
     def get_algo_state(self, underlying: str = "NIFTY") -> Dict[str, Any]:
         u = (underlying or "NIFTY").upper()
         if u not in ("NIFTY", "SENSEX"):
             u = "NIFTY"
+
+        now_ist = datetime.now(IST)
+        self._run_nightly_reset_if_needed(now_ist)
+        is_waiting = self._is_waiting_for_0916(now_ist)
 
         configs = {
             "NIFTY": self._get_config_row("NIFTY"),
@@ -2097,29 +2342,32 @@ class StraddleAlgoService:
 
         live_ltp_map: Dict[str, Tuple[float, float, float]] = {}
         live_ltps: Dict[str, Dict[str, Any]] = {}
-        for sym in ("NIFTY", "SENSEX"):
-            try:
-                c_data = self.get_straddle_chart_data(sym, tf=1, expiry_code=configs[sym].get("expiry_code") or None, user_id=1)
-                if c_data.get("status") == "success":
-                    ce_l = float(c_data.get("ce_ltp") or 0.0)
-                    pe_l = float(c_data.get("pe_ltp") or 0.0)
-                    st_l = float(c_data.get("straddle_ltp") or 0.0)
-                    live_ltp_map[sym] = (ce_l, pe_l, st_l)
-                    live_ltps[sym] = {
-                        "straddle_ltp": st_l,
-                        "ce_ltp": ce_l,
-                        "pe_ltp": pe_l,
-                        "curr_day_vwap": c_data.get("curr_day_vwap"),
-                        "broker_atp": c_data.get("broker_atp"),
-                        "atm_strike": c_data.get("atm_strike")
-                    }
-            except Exception:
-                pass
+        if not is_waiting:
+            for sym in ("NIFTY", "SENSEX"):
+                try:
+                    c_data = self.get_straddle_chart_data(sym, tf=1, expiry_code=configs[sym].get("expiry_code") or None, user_id=1)
+                    if c_data.get("status") == "success":
+                        ce_l = float(c_data.get("ce_ltp") or 0.0)
+                        pe_l = float(c_data.get("pe_ltp") or 0.0)
+                        st_l = float(c_data.get("straddle_ltp") or 0.0)
+                        live_ltp_map[sym] = (ce_l, pe_l, st_l)
+                        live_ltps[sym] = {
+                            "straddle_ltp": st_l,
+                            "ce_ltp": ce_l,
+                            "pe_ltp": pe_l,
+                            "curr_day_vwap": c_data.get("curr_day_vwap"),
+                            "broker_atp": c_data.get("broker_atp"),
+                            "atm_strike": c_data.get("atm_strike")
+                        }
+                except Exception:
+                    pass
 
         pnl_summary, by_sym, all_today_trades = self._compute_today_pnl_and_trades(live_ltp_map=live_ltp_map)
 
         return {
             "status": "success",
+            "waiting_for_0916": is_waiting,
+            "server_ist_ts": int(now_ist.timestamp()),
             "selected_underlying": u,
             "configs": configs,
             "live_quotes": live_ltps,

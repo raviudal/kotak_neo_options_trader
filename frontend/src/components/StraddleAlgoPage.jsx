@@ -12,11 +12,92 @@ import {
   ArrowLeft, RefreshCw, Calendar, Activity, Clock, Crosshair, Info,
   BarChart2, Eye, EyeOff, Play, Square, Zap, Hand, TrendingUp,
   TrendingDown, CheckCircle2, AlertTriangle, FileText, ListOrdered, LogOut,
-  Shield, BookOpen, Download, X
+  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer
 } from 'lucide-react';
 import { api } from '../services/api';
 
 const TIMEFRAMES = [1, 2, 3, 5, 10];
+
+// Web Audio API synthesizer for clean non-blocking Entry / Exit alert chimes
+let _sharedAudioCtx = null;
+const getAudioCtx = () => {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!_sharedAudioCtx) {
+    _sharedAudioCtx = new AudioCtx();
+  }
+  if (_sharedAudioCtx.state === 'suspended') {
+    _sharedAudioCtx.resume().catch(() => {});
+  }
+  return _sharedAudioCtx;
+};
+
+const playTradeSound = (kind = 'ENTRY') => {
+  try {
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = kind === 'EXIT'
+      ? [
+          { freq: 783.99, start: 0.0, dur: 0.13, type: 'sine', gain: 0.14 },
+          { freq: 523.25, start: 0.12, dur: 0.22, type: 'sine', gain: 0.16 }
+        ]
+      : [
+          { freq: 523.25, start: 0.0, dur: 0.11, type: 'triangle', gain: 0.14 },
+          { freq: 659.25, start: 0.11, dur: 0.18, type: 'triangle', gain: 0.16 },
+          { freq: 783.99, start: 0.23, dur: 0.20, type: 'triangle', gain: 0.14 }
+        ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = n.type;
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      gain.gain.setValueAtTime(0.001, now + n.start);
+      gain.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+  } catch (err) {
+    console.warn('Audio chime skipped:', err?.message || err);
+  }
+};
+
+const getIstClockInfo = (timeframeMins = 1) => {
+  const istNow = new Date(Date.now() + 19800000);
+  const dow = istNow.getUTCDay(); // 0=Sun .. 6=Sat
+  const isWeekday = dow >= 1 && dow <= 5;
+  const secOfDay = istNow.getUTCHours() * 3600 + istNow.getUTCMinutes() * 60 + istNow.getUTCSeconds();
+  const openSec = 9 * 3600 + 15 * 60;
+  const lock0916Sec = 9 * 3600 + 16 * 60;
+  const closeSec = 15 * 3600 + 30 * 60;
+
+  let candleRemSec = null;
+  let wait0916RemSec = null;
+  if (isWeekday && secOfDay < lock0916Sec) {
+    wait0916RemSec = lock0916Sec - secOfDay;
+  }
+  if (isWeekday && secOfDay >= openSec && secOfDay < closeSec) {
+    const tfSec = Math.max(1, timeframeMins) * 60;
+    const elapsed = secOfDay - openSec;
+    candleRemSec = tfSec - (elapsed % tfSec);
+  }
+  return { isWeekday, secOfDay, candleRemSec, wait0916RemSec };
+};
+
+const formatMmSs = (totalSec) => {
+  if (totalSec === null || totalSec === undefined || totalSec < 0) return '--:--';
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+};
 
 const formatIstTime = (unixSec, withDate = true) => {
   if (!unixSec) return '';
@@ -82,6 +163,34 @@ export default function StraddleAlgoPage({
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [confirmRealModal, setConfirmRealModal] = useState(false);
 
+  // Sound Alerts toggle & trade transition tracking
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('straddle_sound_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const soundEnabledRef = useRef(soundEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    try {
+      localStorage.setItem('straddle_sound_enabled', soundEnabled ? 'true' : 'false');
+    } catch {}
+  }, [soundEnabled]);
+  const prevTradeStatesRef = useRef(null);
+
+  // 1-second Candle Close Countdown & 09:16 Wait Clock
+  const [istClock, setIstClock] = useState(() => getIstClockInfo(1));
+
+  // Past Performance P&L Modal state
+  const [showPastPnlModal, setShowPastPnlModal] = useState(false);
+  const [pastPnlTab, setPastPnlTab] = useState('DAILY'); // 'DAILY' | 'TRADES'
+  const [pastPnlDays, setPastPnlDays] = useState(30);
+  const [pastPnlUnd, setPastPnlUnd] = useState('');
+  const [pastPnlData, setPastPnlData] = useState(null);
+  const [pastPnlLoading, setPastPnlLoading] = useState(false);
+
   // Layer visibility toggles
   const [showPrevVwap, setShowPrevVwap] = useState(true);
   const [showCurrVwap, setShowCurrVwap] = useState(true);
@@ -141,7 +250,7 @@ export default function StraddleAlgoPage({
         api.getStraddleAlgoState(underlying)
       ]);
       if (reqSeq !== reqSeqRef.current) return;
-      if (cRes && cRes.status === 'success' && Array.isArray(cRes.candles)) {
+      if (cRes && (cRes.status === 'success' || cRes.status === 'waiting') && Array.isArray(cRes.candles)) {
         setChartData(cRes);
         setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour12: true }));
       } else if (!isBackground) {
@@ -472,6 +581,8 @@ export default function StraddleAlgoPage({
     barLookupRef.current = lookup;
     if (candles.length > 0) {
       lastCandleBucketRef.current = candles[candles.length - 1];
+    } else {
+      lastCandleBucketRef.current = null;
     }
 
     candleSeriesRef.current.setData(candlePoints);
@@ -610,6 +721,79 @@ export default function StraddleAlgoPage({
   const closedTrades = displayedTrades.filter((t) => t.status === 'CLOSED');
   const candleLogs = algoState?.logs || [];
   const auditLogs = Array.isArray(algoState?.audit_logs) ? algoState.audit_logs : [];
+  const isWaiting0916 = Boolean(chartData?.waiting_for_0916 || algoState?.waiting_for_0916 || wsObj?.waiting_for_0916);
+
+  // Live 1-second IST clock tick for Candle Close Countdown, 09:16 lock rollover & midnight nightly refresh
+  const lastIstDayRef = useRef(new Date(Date.now() + 19800000).toISOString().slice(0, 10));
+  const wasWaitingRef = useRef(isWaiting0916);
+  useEffect(() => {
+    wasWaitingRef.current = isWaiting0916;
+  }, [isWaiting0916]);
+
+  useEffect(() => {
+    setIstClock(getIstClockInfo(timeframe));
+    const timer = setInterval(() => {
+      const next = getIstClockInfo(timeframe);
+      setIstClock(next);
+      const todayKey = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+      if (todayKey !== lastIstDayRef.current) {
+        lastIstDayRef.current = todayKey;
+        loadStraddleData(false);
+      } else if (wasWaitingRef.current && next.wait0916RemSec === null && next.isWeekday) {
+        // 09:16:00 IST just crossed: immediately fetch today's locked ATM chart & start algo view
+        wasWaitingRef.current = false;
+        loadStraddleData(false);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [timeframe, underlying, selectedExpiry]);
+
+  // Play Entry/Exit sound alert cleanly whenever any NIFTY/SENSEX trade opens or closes
+  useEffect(() => {
+    if (!algoState || !Array.isArray(algoState.all_today_trades)) return;
+    const nextMap = {};
+    for (const tr of algoState.all_today_trades) {
+      nextMap[tr.id] = tr.status;
+    }
+    if (prevTradeStatesRef.current === null) {
+      prevTradeStatesRef.current = nextMap;
+      return;
+    }
+    const prevMap = prevTradeStatesRef.current;
+    let triggerSound = null;
+    for (const tr of algoState.all_today_trades) {
+      const prevStatus = prevMap[tr.id];
+      if (!prevStatus) {
+        triggerSound = tr.status === 'CLOSED' ? 'EXIT' : 'ENTRY';
+      } else if (prevStatus === 'OPEN' && tr.status === 'CLOSED') {
+        triggerSound = 'EXIT';
+      }
+    }
+    prevTradeStatesRef.current = nextMap;
+    if (triggerSound && soundEnabledRef.current) {
+      playTradeSound(triggerSound);
+    }
+  }, [algoState]);
+
+  const loadPastPerformance = async (daysVal = pastPnlDays, undVal = pastPnlUnd) => {
+    setPastPnlLoading(true);
+    try {
+      const res = await api.getStraddlePerformance(daysVal, undVal);
+      if (res && res.status === 'success') {
+        setPastPnlData(res);
+      }
+    } catch (e) {
+      setError(e.message || 'Failed to load past performance P&L.');
+    } finally {
+      setPastPnlLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showPastPnlModal) {
+      loadPastPerformance(pastPnlDays, pastPnlUnd);
+    }
+  }, [showPastPnlModal, pastPnlDays, pastPnlUnd]);
 
   // Control Handlers
   const handleStartStop = async () => {
@@ -784,6 +968,36 @@ export default function StraddleAlgoPage({
                     <BookOpen className="w-3 h-3 text-blue-600" />
                     <span>Rules &amp; SEBI</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPastPnlModal(true)}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trophy className="w-3 h-3 text-emerald-600" />
+                    <span>Past P&amp;L</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !soundEnabled;
+                      setSoundEnabled(next);
+                      if (next) playTradeSound('ENTRY');
+                    }}
+                    title={soundEnabled ? 'Trade Entry/Exit Sound Alerts ON (click to mute)' : 'Trade Sound Alerts Muted (click to enable)'}
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded border flex items-center gap-1 cursor-pointer ${
+                      soundEnabled
+                        ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-500 border-slate-300'
+                    }`}
+                  >
+                    {soundEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                    <span className="hidden md:inline">{soundEnabled ? 'Sound ON' : 'Muted'}</span>
+                  </button>
+                  {isWaiting0916 && (
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 animate-pulse">
+                      WAIT 09:16 IST
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-500 font-medium hidden sm:block">
                   9:15 Open Anchored ATM Straddle • Independent NIFTY & SENSEX Engines
@@ -980,7 +1194,7 @@ export default function StraddleAlgoPage({
                   <span>{chartData?.ce_symbol || `${underlying} CE`} + {chartData?.pe_symbol || 'PE'}</span>
                 </div>
 
-                {activeBar && (
+                {activeBar && !isWaiting0916 && (
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200">
                     <span className="font-bold text-slate-700">{activeBar.ist_time}</span>
                     <span>O: <strong className="text-slate-900">{activeBar.open.toFixed(2)}</strong></span>
@@ -989,6 +1203,26 @@ export default function StraddleAlgoPage({
                     <span>C: <strong className="text-slate-900">{activeBar.close.toFixed(2)}</strong></span>
                   </div>
                 )}
+
+                {/* Live Candle Close Countdown Pill */}
+                <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono font-bold ${
+                  isWaiting0916
+                    ? 'bg-amber-50 border-amber-300 text-amber-800'
+                    : istClock.candleRemSec !== null && istClock.candleRemSec <= 10
+                      ? 'bg-rose-50 border-rose-300 text-rose-700 animate-pulse'
+                      : istClock.candleRemSec !== null
+                        ? 'bg-slate-900 border-slate-800 text-emerald-300'
+                        : 'bg-slate-100 border-slate-200 text-slate-500'
+                }`}>
+                  <Timer className="w-3.5 h-3.5 shrink-0" />
+                  {isWaiting0916 ? (
+                    <span>ATM Lock 09:16 IST ({formatMmSs(istClock.wait0916RemSec)})</span>
+                  ) : istClock.candleRemSec !== null ? (
+                    <span>Candle Close ({timeframe}m): {formatMmSs(istClock.candleRemSec)}</span>
+                  ) : (
+                    <span>Market Closed (--:--)</span>
+                  )}
+                </div>
               </div>
 
               {/* Indicator Toggle Pills */}
@@ -1043,9 +1277,45 @@ export default function StraddleAlgoPage({
               {loading && !chartData && (
                 <div className="absolute inset-0 z-10 bg-white/80 backdrop-blur-xs flex items-center justify-center gap-2 text-xs font-bold text-slate-600">
                   <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
-                  <span>Loading 2-session ATM Straddle & VWAP Chart...</span>
+                  <span>Loading ATM Straddle &amp; VWAP Chart...</span>
                 </div>
               )}
+
+              {isWaiting0916 && (
+                <div className="absolute inset-0 z-20 bg-white/95 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shadow-xs">
+                    <Timer className="w-6 h-6 animate-pulse" />
+                  </div>
+                  <div className="space-y-1 max-w-md">
+                    <h3 className="text-base font-black text-slate-900">
+                      Waiting for 09:16 IST — {underlying} ATM Strike Pending
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Previous day&apos;s ATM chart is intentionally hidden. Today&apos;s <strong>{underlying}</strong> ATM strike will be anchored to the 09:15 Open and plotted automatically at <strong>09:16:00 IST</strong>.
+                    </p>
+                  </div>
+                  <div className="px-4 py-2 rounded-xl bg-slate-900 text-amber-300 font-mono text-lg font-black tracking-wider shadow-sm">
+                    {istClock.wait0916RemSec !== null ? formatMmSs(istClock.wait0916RemSec) : '09:16 IST'}
+                  </div>
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    {isAlgoRunning
+                      ? `${underlying} Algo is ARMED and will start rule evaluation cleanly once 09:16 locks today's ATM.`
+                      : `You may start/arm ${underlying} Algo now; it will stay in Waiting state until 09:16 IST.`}
+                  </p>
+                </div>
+              )}
+
+              {/* Live In-Chart Candle Close Countdown Overlay */}
+              {!isWaiting0916 && istClock.candleRemSec !== null && (
+                <div className={`pointer-events-none absolute top-2.5 right-16 z-10 px-2 py-0.5 rounded-md border font-mono text-[11px] font-black shadow-2xs ${
+                  istClock.candleRemSec <= 10
+                    ? 'bg-rose-600/90 border-rose-700 text-white'
+                    : 'bg-slate-900/80 border-slate-700 text-emerald-300'
+                }`}>
+                  {timeframe}m Close {formatMmSs(istClock.candleRemSec)}
+                </div>
+              )}
+
               <div ref={chartContainerRef} className="w-full h-[490px]" />
             </div>
 
@@ -1635,7 +1905,8 @@ export default function StraddleAlgoPage({
               <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1">
                 <h4 className="font-black text-blue-950">1. Straddle Chart &amp; Anchoring Rules</h4>
                 <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
-                  <li>ATM strike is anchored to the day&apos;s <strong>09:15 IST Index Open</strong> (NIFTY: 50 step, SENSEX: 100 step).</li>
+                  <li>ATM strike is anchored to the day&apos;s <strong>09:15 IST Index Open</strong> once the market passes <strong>09:16 IST</strong> (before 09:16 IST, engine &amp; chart stay in Waiting state without plotting previous day&apos;s ATM).</li>
+                  <li>Charts &amp; 1m evaluation logs automatically refresh every night at <strong>00:00 IST</strong> while preserving closed trade history (Past Performance P&amp;L) and SEBI audit records.</li>
                   <li>Candles fetched directly from Kotak Neo Historical API (`market-data/1.0/historical/details`) for Prev Working Day + Current Day (`09:15–15:29`), refreshed at 1m intervals in RAM (zero SQLite option candle storage).</li>
                   <li>VWAP Source: <strong>(Open + Close) / 2</strong>. Prev VWAP anchors from Prev Working Day open; Curr VWAP resets at 09:15 today.</li>
                 </ul>
@@ -1657,6 +1928,205 @@ export default function StraddleAlgoPage({
                   <li><strong>SEBI Audit Trail (`algo_order_audit_log`):</strong> Every REAL and PAPER leg order logs millisecond IST timestamp, Unique `Algo ID`, Origin Static IP, Client Order Tag, Broker Order ID, Fill Price, full parameter snapshot JSON, and exact <strong>Signal Reason Why Order Was Sent</strong> (exportable CSV for 5-year archiving).</li>
                 </ul>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Past Performance P&L Modal */}
+      {showPastPnlModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-emerald-600" />
+                <h3 className="text-sm font-black text-slate-900">Straddle Algo Past Performance P&amp;L</h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { label: '7D', val: 7 },
+                  { label: '30D', val: 30 },
+                  { label: '90D', val: 90 },
+                  { label: 'ALL', val: 0 }
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => setPastPnlDays(opt.val)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold border cursor-pointer ${
+                      pastPnlDays === opt.val
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <select
+                  value={pastPnlUnd}
+                  onChange={(e) => setPastPnlUnd(e.target.value)}
+                  className="text-[11px] font-bold px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-700 cursor-pointer"
+                >
+                  <option value="">All Indices</option>
+                  <option value="NIFTY">NIFTY</option>
+                  <option value="SENSEX">SENSEX</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowPastPnlModal(false)}
+                  className="p-1 rounded-lg hover:bg-slate-200 text-slate-500 cursor-pointer ml-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {pastPnlLoading && !pastPnlData ? (
+                <div className="py-12 text-center text-xs font-bold text-slate-500 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
+                  <span>Loading historical straddle performance...</span>
+                </div>
+              ) : (
+                <>
+                  {/* KPI Summary Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div className={`p-3 rounded-xl border ${(pastPnlData?.summary?.total_realized_pnl || 0) >= 0 ? 'bg-emerald-50/70 border-emerald-200' : 'bg-rose-50/70 border-rose-200'}`}>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Net Realized P&amp;L</span>
+                      <span className={`text-sm font-black font-mono ${(pastPnlData?.summary?.total_realized_pnl || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {(pastPnlData?.summary?.total_realized_pnl || 0) >= 0 ? '+' : ''}₹{Number(pastPnlData?.summary?.total_realized_pnl || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">NIFTY P&amp;L</span>
+                      <span className={`text-sm font-black font-mono ${(pastPnlData?.summary?.nifty_pnl || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {(pastPnlData?.summary?.nifty_pnl || 0) >= 0 ? '+' : ''}₹{Number(pastPnlData?.summary?.nifty_pnl || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">SENSEX P&amp;L</span>
+                      <span className={`text-sm font-black font-mono ${(pastPnlData?.summary?.sensex_pnl || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {(pastPnlData?.summary?.sensex_pnl || 0) >= 0 ? '+' : ''}₹{Number(pastPnlData?.summary?.sensex_pnl || 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Win Rate</span>
+                      <span className="text-sm font-black font-mono text-slate-900">
+                        {pastPnlData?.summary?.win_rate ?? 0}% <span className="text-[10px] text-slate-500 font-normal">({pastPnlData?.summary?.winning_trades || 0}W/{pastPnlData?.summary?.losing_trades || 0}L)</span>
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Best / Worst</span>
+                      <span className="text-[11px] font-mono font-bold block text-emerald-700">
+                        +{Number(pastPnlData?.summary?.best_trade_pnl || 0).toFixed(0)} / <span className="text-rose-700">{Number(pastPnlData?.summary?.worst_trade_pnl || 0).toFixed(0)}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Modal Tabs */}
+                  <div className="flex items-center gap-2 border-b border-slate-200 pb-2 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPastPnlTab('DAILY')}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        pastPnlTab === 'DAILY' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      Daily Breakdown ({pastPnlData?.days_breakdown?.length || 0})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPastPnlTab('TRADES')}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        pastPnlTab === 'TRADES' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      Closed Trades History ({pastPnlData?.trades?.length || 0})
+                    </button>
+                  </div>
+
+                  {pastPnlTab === 'DAILY' ? (
+                    (!pastPnlData?.days_breakdown || pastPnlData.days_breakdown.length === 0) ? (
+                      <p className="text-xs text-slate-400 text-center py-8">No closed straddle trades recorded in this period yet.</p>
+                    ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                            <tr>
+                              <th className="px-3 py-2">Session Date</th>
+                              <th className="px-3 py-2 text-right">Trades</th>
+                              <th className="px-3 py-2 text-right">Win %</th>
+                              <th className="px-3 py-2 text-right">NIFTY P&amp;L</th>
+                              <th className="px-3 py-2 text-right">SENSEX P&amp;L</th>
+                              <th className="px-3 py-2 text-right">Combined P&amp;L</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
+                            {pastPnlData.days_breakdown.map((d) => (
+                              <tr key={d.date} className="hover:bg-slate-50">
+                                <td className="px-3 py-2 font-sans font-bold text-slate-800">{d.date_label}</td>
+                                <td className="px-3 py-2 text-right">{d.trades_count} ({d.wins}W/{d.losses}L)</td>
+                                <td className="px-3 py-2 text-right">{d.win_rate}%</td>
+                                <td className={`px-3 py-2 text-right font-bold ${d.nifty_pnl >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                  {d.nifty_pnl >= 0 ? '+' : ''}₹{Number(d.nifty_pnl).toFixed(2)}
+                                </td>
+                                <td className={`px-3 py-2 text-right font-bold ${d.sensex_pnl >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                  {d.sensex_pnl >= 0 ? '+' : ''}₹{Number(d.sensex_pnl).toFixed(2)}
+                                </td>
+                                <td className={`px-3 py-2 text-right font-black ${d.combined_pnl >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                  {d.combined_pnl >= 0 ? '+' : ''}₹{Number(d.combined_pnl).toFixed(2)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  ) : (
+                    (!pastPnlData?.trades || pastPnlData.trades.length === 0) ? (
+                      <p className="text-xs text-slate-400 text-center py-8">No historical closed trades found.</p>
+                    ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                            <tr>
+                              <th className="px-2.5 py-2">Date</th>
+                              <th className="px-2.5 py-2">Index / Strike</th>
+                              <th className="px-2.5 py-2">Mode</th>
+                              <th className="px-2.5 py-2 text-right">Entry</th>
+                              <th className="px-2.5 py-2 text-right">Exit</th>
+                              <th className="px-2.5 py-2 text-right">Realized P&amp;L</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 font-mono">
+                            {pastPnlData.trades.map((tr) => {
+                              const p = Number(tr.realized_pnl || 0);
+                              return (
+                                <tr key={tr.id} className="hover:bg-slate-50">
+                                  <td className="px-2.5 py-1.5 font-sans text-slate-700">{tr.trade_date_label}</td>
+                                  <td className="px-2.5 py-1.5 font-bold text-slate-900">
+                                    {tr.underlying} {tr.strike} ({tr.side})
+                                  </td>
+                                  <td className="px-2.5 py-1.5">
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9px] font-bold">
+                                      {tr.trade_mode || 'PAPER'} • {tr.mode}
+                                    </span>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-right">₹{Number(tr.entry_straddle_price || 0).toFixed(2)}</td>
+                                  <td className="px-2.5 py-1.5 text-right">₹{Number(tr.exit_straddle_price || 0).toFixed(2)}</td>
+                                  <td className={`px-2.5 py-1.5 text-right font-black ${p >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                    {p >= 0 ? '+' : ''}₹{p.toFixed(2)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  )}
+                </>
+              )}
             </div>
           </div>
         </div>

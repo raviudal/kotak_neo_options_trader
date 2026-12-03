@@ -106,6 +106,7 @@ export const api = {
   setStraddleTradeMode: (payload) => apiRequest("/api/algo/straddle/trade-mode", { method: "POST", body: JSON.stringify(payload) }),
   placeStraddleManualOrder: (payload) => apiRequest("/api/algo/straddle/manual-order", { method: "POST", body: JSON.stringify(payload) }),
   closeStraddleAlgoTrade: (tradeId) => apiRequest(`/api/algo/straddle/trades/${tradeId}/close`, { method: "POST" }),
+  getStraddlePerformance: (days = 30, underlying = "") => apiRequest(`/api/algo/straddle/performance?days=${encodeURIComponent(days)}${underlying ? `&underlying=${encodeURIComponent(underlying)}` : ''}`),
   getStraddleAuditLogs: (underlying = "", mode = "") => apiRequest(`/api/algo/straddle/audit?limit=250${underlying ? `&underlying=${encodeURIComponent(underlying)}` : ''}${mode ? `&execution_mode=${encodeURIComponent(mode)}` : ''}`),
   downloadStraddleAuditCsv: async () => {
     const token = localStorage.getItem("token");

@@ -835,6 +835,16 @@ def export_straddle_sebi_audit_csv(
         headers={"Content-Disposition": f"attachment; filename=sebi_algo_audit_{datetime.now().strftime('%Y-%m-%d')}.csv"}
     )
 
+@app.get("/api/algo/straddle/performance")
+def get_straddle_past_performance(
+    days: int = Query(30),
+    underlying: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user)
+):
+    """Returns Past Performance realized P&L summary, daily breakdown, and closed trade history."""
+    from backend.straddle_algo import straddle_algo_service
+    return straddle_algo_service.get_past_performance(days=days, underlying=underlying)
+
 @app.get("/api/market/option-quote")
 def get_single_option_quote(
     underlying: str = Query("NIFTY"),
