@@ -1163,6 +1163,8 @@ class StraddleAlgoService:
         if raw_bars and ce_live_ltp > 0 and pe_live_ltp > 0:
             self._refresh_ws_meta(u, dict(raw_bars[-1]), ce_live_ltp, pe_live_ltp)
         chart_trades = self._get_trades_for_dates(u, selected_dates)
+        curr_bars_1m = [b for b in bars_1m if b.get("session") == "CURR"]
+        pnl_history, pnl_stats = self._build_intraday_pnl_history(curr_bars_1m, chart_trades)
 
         return {
             "status": "success",
@@ -1199,12 +1201,120 @@ class StraddleAlgoService:
                 "displayed_bars": len(enriched_candles)
             },
             "trades": chart_trades,
+            "pnl_history": pnl_history,
+            "pnl_stats": pnl_stats,
             "candles": enriched_candles
         }
 
     # =========================================================================
     # INDEPENDENT AUTONOMOUS 1-MIN STRADDLE ALGO ENGINE (PAPER TRADING ONLY)
     # =========================================================================
+
+    def _build_intraday_pnl_history(
+        self,
+        curr_bars_1m: List[Dict[str, Any]],
+        trades: List[Dict[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """
+        Reconstructs today's minute-by-minute P&L equity curve (Realized + Unrealized MTM)
+        starting from 09:15 IST morning open, capturing exact intraday Peak & Bottom P&L.
+        """
+        if not curr_bars_1m:
+            return [], {
+                "current_pnl": 0.0,
+                "peak_pnl": 0.0,
+                "peak_time_ist": None,
+                "bottom_pnl": 0.0,
+                "bottom_time_ist": None,
+                "trades_count": len(trades or [])
+            }
+
+        prepared_trades = []
+        for t in (trades or []):
+            en_ts = int(t.get("entry_ts") or 0)
+            ex_ts = int(t.get("exit_ts") or 0) if t.get("status") == "CLOSED" and t.get("exit_ts") else None
+            prepared_trades.append({
+                "entry_min_ts": (en_ts // 60) * 60,
+                "exit_min_ts": ((ex_ts // 60) * 60) if ex_ts is not None else None,
+                "is_closed": (t.get("status") == "CLOSED" and ex_ts is not None),
+                "is_short": (str(t.get("side") or "SELL").upper() == "SELL"),
+                "entry_p": float(t.get("entry_straddle_price") or 0.0),
+                "qty": int(t.get("quantity") or 0),
+                "realized_pnl": float(t.get("realized_pnl") or 0.0),
+            })
+
+        points: List[Dict[str, Any]] = []
+        peak_pnl = 0.0
+        peak_time_ist: Optional[str] = None
+        bottom_pnl = 0.0
+        bottom_time_ist: Optional[str] = None
+
+        for bar in curr_bars_1m:
+            b_ts = int(bar["ts"])
+            b_high = float(bar["high"])
+            b_low = float(bar["low"])
+            b_close = float(bar["close"])
+            ist_label = datetime.fromtimestamp(b_ts, tz=IST).strftime("%d %b %H:%M")
+
+            realized_before = 0.0
+            realized_at_close = 0.0
+            unr_close = 0.0
+            intra_best_delta = 0.0
+            intra_worst_delta = 0.0
+
+            for tr in prepared_trades:
+                en_m = tr["entry_min_ts"]
+                ex_m = tr["exit_min_ts"]
+                qty = tr["qty"]
+                en_p = tr["entry_p"]
+                is_short = tr["is_short"]
+
+                if tr["is_closed"] and ex_m is not None:
+                    if ex_m < b_ts:
+                        realized_before += tr["realized_pnl"]
+                    if ex_m <= b_ts:
+                        realized_at_close += tr["realized_pnl"]
+
+                # Active at the close of bar b_ts
+                if en_m <= b_ts and (not tr["is_closed"] or (ex_m is not None and ex_m > b_ts)):
+                    unr_close += ((en_p - b_close) if is_short else (b_close - en_p)) * qty
+
+                # Intra-bar excursion for trades already open entering bar b_ts
+                if en_m < b_ts and (not tr["is_closed"] or (ex_m is not None and ex_m >= b_ts)):
+                    best_px = b_low if is_short else b_high
+                    worst_px = b_high if is_short else b_low
+                    intra_best_delta += ((en_p - best_px) if is_short else (best_px - en_p)) * qty
+                    intra_worst_delta += ((en_p - worst_px) if is_short else (worst_px - en_p)) * qty
+
+            close_pnl = round(realized_at_close + unr_close, 2)
+            intra_high = round(max(close_pnl, realized_before + intra_best_delta), 2)
+            intra_low = round(min(close_pnl, realized_before + intra_worst_delta), 2)
+
+            if peak_time_ist is None or intra_high > peak_pnl:
+                peak_pnl = intra_high
+                peak_time_ist = ist_label
+            if bottom_time_ist is None or intra_low < bottom_pnl:
+                bottom_pnl = intra_low
+                bottom_time_ist = ist_label
+
+            points.append({
+                "time": b_ts,
+                "ist_time": ist_label,
+                "pnl": close_pnl,
+                "high_pnl": intra_high,
+                "low_pnl": intra_low,
+                "realized": round(realized_at_close, 2),
+                "unrealized": round(unr_close, 2),
+            })
+
+        return points, {
+            "current_pnl": points[-1]["pnl"] if points else 0.0,
+            "peak_pnl": round(peak_pnl, 2),
+            "peak_time_ist": peak_time_ist,
+            "bottom_pnl": round(bottom_pnl, 2),
+            "bottom_time_ist": bottom_time_ist,
+            "trades_count": len(prepared_trades),
+        }
 
     def _get_trades_for_dates(self, underlying: str, dates: List[str]) -> List[Dict[str, Any]]:
         try:

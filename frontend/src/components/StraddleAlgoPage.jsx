@@ -4,6 +4,7 @@ import {
   CandlestickSeries,
   LineSeries,
   HistogramSeries,
+  BaselineSeries,
   createSeriesMarkers,
   LineStyle,
   CrosshairMode
@@ -199,8 +200,10 @@ export default function StraddleAlgoPage({
 
   // Crosshair hover bar readout
   const [hoveredBar, setHoveredBar] = useState(null);
+  const [hoveredPnlPoint, setHoveredPnlPoint] = useState(null);
+  const [livePnlExtremes, setLivePnlExtremes] = useState(null);
 
-  // Lightweight-Charts DOM & series refs
+  // Lightweight-Charts DOM & series refs (Main Straddle Chart)
   const chartContainerRef = useRef(null);
   const chartInstanceRef = useRef(null);
   const candleSeriesRef = useRef(null);
@@ -216,6 +219,15 @@ export default function StraddleAlgoPage({
   const liveTickCandleRef = useRef(null);
   const reqSeqRef = useRef(0);
   const [liveTickCandle, setLiveTickCandle] = useState(null);
+
+  // Lightweight-Charts DOM & series refs (Intraday P&L Trend Chart)
+  const pnlChartContainerRef = useRef(null);
+  const pnlChartInstanceRef = useRef(null);
+  const pnlBaselineSeriesRef = useRef(null);
+  const pnlMarkersPluginRef = useRef(null);
+  const pnlPriceLinesRef = useRef([]);
+  const pnlLookupRef = useRef({});
+  const lastPnlPointRef = useRef(null);
 
   // 1. Load expiries whenever underlying switches
   useEffect(() => {
@@ -402,6 +414,41 @@ export default function StraddleAlgoPage({
         console.warn('Live WS chart update skipped:', wsChartErr?.message || wsChartErr);
       }
     }
+
+    // 4. Real-time Intraday P&L Trend update on every WS tick
+    if (pnlBaselineSeriesRef.current && wsObj.pnl && lastPnlPointRef.current) {
+      const curMinTs = Math.floor(liveBar.time / 60) * 60;
+      const liveTotalPnl = Number(wsObj.pnl.total ?? 0);
+      const liveRealized = Number(wsObj.pnl.realized ?? 0);
+      const liveUnrealized = Number(wsObj.pnl.unrealized ?? 0);
+      if (curMinTs >= lastPnlPointRef.current.time) {
+        const nextPnlPt = {
+          time: curMinTs,
+          ist_time: formatIstTime(curMinTs, true),
+          pnl: liveTotalPnl,
+          realized: liveRealized,
+          unrealized: liveUnrealized,
+        };
+        lastPnlPointRef.current = nextPnlPt;
+        pnlLookupRef.current[curMinTs] = nextPnlPt;
+        try {
+          pnlBaselineSeriesRef.current.update({ time: curMinTs, value: liveTotalPnl });
+        } catch {}
+        setLivePnlExtremes((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, current_pnl: liveTotalPnl };
+          if (liveTotalPnl > prev.peak_pnl) {
+            next.peak_pnl = liveTotalPnl;
+            next.peak_time_ist = nextPnlPt.ist_time;
+          }
+          if (liveTotalPnl < prev.bottom_pnl) {
+            next.bottom_pnl = liveTotalPnl;
+            next.bottom_time_ist = nextPnlPt.ist_time;
+          }
+          return next;
+        });
+      }
+    }
   }, [straddleLive, underlying, timeframe, showPrevVwap, showCurrVwap, showVolume]);
 
   // 3. Initialize TradingView Lightweight Chart once
@@ -511,6 +558,92 @@ export default function StraddleAlgoPage({
       resizeObserver.disconnect();
       chart.remove();
       chartInstanceRef.current = null;
+    };
+  }, []);
+
+  // 3b. Initialize Intraday P&L Trend Chart (starting from 09:15 morning open)
+  useEffect(() => {
+    const container = pnlChartContainerRef.current;
+    if (!container) return;
+
+    const pnlChart = createChart(container, {
+      width: container.clientWidth || 720,
+      height: 220,
+      layout: {
+        background: { color: '#ffffff' },
+        textColor: '#334155',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontSize: 11
+      },
+      grid: {
+        vertLines: { color: '#f1f5f9' },
+        horzLines: { color: '#f1f5f9' }
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: '#94a3b8', width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#1e293b' },
+        horzLine: { color: '#94a3b8', width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#1e293b' }
+      },
+      localization: {
+        timeFormatter: (time) => formatIstTime(time, true)
+      },
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: false,
+        borderColor: '#cbd5e1',
+        rightOffset: 6,
+        barSpacing: 6,
+        tickMarkFormatter: (time) => formatIstTime(time, false)
+      },
+      rightPriceScale: {
+        borderColor: '#cbd5e1',
+        scaleMargins: { top: 0.16, bottom: 0.16 }
+      }
+    });
+
+    const baselineSeries = pnlChart.addSeries(BaselineSeries, {
+      baseValue: { type: 'price', price: 0 },
+      topLineColor: '#059669',
+      topFillColor1: 'rgba(16, 185, 129, 0.28)',
+      topFillColor2: 'rgba(16, 185, 129, 0.03)',
+      bottomLineColor: '#e11d48',
+      bottomFillColor1: 'rgba(244, 63, 94, 0.03)',
+      bottomFillColor2: 'rgba(244, 63, 94, 0.28)',
+      lineWidth: 2.2,
+      priceFormat: { type: 'price', precision: 2, minMove: 0.5 }
+    });
+
+    const pnlMarkers = createSeriesMarkers(baselineSeries, []);
+
+    pnlChart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time) {
+        setHoveredPnlPoint(null);
+        return;
+      }
+      const match = pnlLookupRef.current[param.time];
+      setHoveredPnlPoint(match || null);
+    });
+
+    pnlChartInstanceRef.current = pnlChart;
+    pnlBaselineSeriesRef.current = baselineSeries;
+    pnlMarkersPluginRef.current = pnlMarkers;
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      if (!entries.length || !pnlChartInstanceRef.current) return;
+      const { width } = entries[0].contentRect;
+      if (width > 0) {
+        pnlChartInstanceRef.current.applyOptions({ width });
+      }
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      resizeObserver.disconnect();
+      pnlChart.remove();
+      pnlChartInstanceRef.current = null;
+      pnlBaselineSeriesRef.current = null;
+      pnlMarkersPluginRef.current = null;
+      pnlPriceLinesRef.current = [];
     };
   }, []);
 
@@ -675,6 +808,135 @@ export default function StraddleAlgoPage({
     markers.sort((a, b) => a.time - b.time);
     markersPluginRef.current.setMarkers(markers);
   }, [chartData, displayedTrades, showTradeMarkers]);
+
+  // 4c. Populate Intraday P&L Trend Chart (starting from 09:15 IST), Peak/Bottom lines & Entry/Exit markers
+  useEffect(() => {
+    const series = pnlBaselineSeriesRef.current;
+    const markersPlugin = pnlMarkersPluginRef.current;
+    if (!series || !markersPlugin) return;
+
+    // Remove previous horizontal reference lines
+    for (const pl of pnlPriceLinesRef.current) {
+      try {
+        series.removePriceLine(pl);
+      } catch {}
+    }
+    pnlPriceLinesRef.current = [];
+
+    if (!chartData || chartData.underlying !== underlying || chartData.waiting_for_0916 || !Array.isArray(chartData.pnl_history) || chartData.pnl_history.length === 0) {
+      series.setData([]);
+      markersPlugin.setMarkers([]);
+      pnlLookupRef.current = {};
+      lastPnlPointRef.current = null;
+      setLivePnlExtremes(null);
+      return;
+    }
+
+    const hist = chartData.pnl_history;
+    const lookup = {};
+    const linePoints = [];
+    for (const pt of hist) {
+      lookup[pt.time] = pt;
+      linePoints.push({ time: pt.time, value: Number(pt.pnl || 0) });
+    }
+    pnlLookupRef.current = lookup;
+    lastPnlPointRef.current = hist[hist.length - 1];
+    series.setData(linePoints);
+
+    const stats = chartData.pnl_stats || {};
+    const peakVal = Number(stats.peak_pnl || 0);
+    const bottomVal = Number(stats.bottom_pnl || 0);
+    setLivePnlExtremes({
+      current_pnl: Number(stats.current_pnl || 0),
+      peak_pnl: peakVal,
+      peak_time_ist: stats.peak_time_ist || null,
+      bottom_pnl: bottomVal,
+      bottom_time_ist: stats.bottom_time_ist || null,
+    });
+
+    // Zero break-even line + Peak & Bottom horizontal lines
+    try {
+      pnlPriceLinesRef.current.push(
+        series.createPriceLine({
+          price: 0,
+          color: '#94a3b8',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: '₹0'
+        })
+      );
+      if (peakVal > 0) {
+        pnlPriceLinesRef.current.push(
+          series.createPriceLine({
+            price: peakVal,
+            color: '#059669',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `Peak +₹${Math.round(peakVal)}`
+          })
+        );
+      }
+      if (bottomVal < 0) {
+        pnlPriceLinesRef.current.push(
+          series.createPriceLine({
+            price: bottomVal,
+            color: '#e11d48',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `Bottom ₹${Math.round(bottomVal)}`
+          })
+        );
+      }
+    } catch {}
+
+    // Plot Entry & Exit timestamps directly on the P&L timeline
+    const snapToPnlTime = (ts) => {
+      if (!hist.length || !ts) return null;
+      let matchTime = hist[0].time;
+      for (const p of hist) {
+        if (p.time <= ts) matchTime = p.time;
+        else break;
+      }
+      return matchTime;
+    };
+
+    const pMarkers = [];
+    for (const t of displayedTrades) {
+      const enTime = snapToPnlTime(t.entry_ts);
+      if (enTime) {
+        const isSell = t.side === 'SELL';
+        pMarkers.push({
+          time: enTime,
+          position: 'aboveBar',
+          color: isSell ? '#7c3aed' : '#059669',
+          shape: 'circle',
+          text: `IN ${formatIstTime(t.entry_ts, false)} (${t.side})`
+        });
+      }
+      if (t.status === 'CLOSED' && t.exit_ts) {
+        const exTime = snapToPnlTime(t.exit_ts);
+        if (exTime) {
+          const rPnl = Number(t.realized_pnl || 0);
+          pMarkers.push({
+            time: exTime,
+            position: rPnl >= 0 ? 'aboveBar' : 'belowBar',
+            color: '#2563eb',
+            shape: rPnl >= 0 ? 'arrowUp' : 'arrowDown',
+            text: `OUT ${formatIstTime(t.exit_ts, false)} (${rPnl >= 0 ? '+' : ''}₹${Math.round(rPnl)})`
+          });
+        }
+      }
+    }
+    pMarkers.sort((a, b) => a.time - b.time);
+    markersPlugin.setMarkers(pMarkers);
+
+    if (pnlChartInstanceRef.current) {
+      pnlChartInstanceRef.current.timeScale().fitContent();
+    }
+  }, [chartData, displayedTrades, underlying]);
 
   const activeBar = useMemo(() => {
     if (hoveredBar) return hoveredBar;
@@ -1183,8 +1445,9 @@ export default function StraddleAlgoPage({
         {/* ── TWO-COLUMN WORKBENCH: CHART LEFT (8 cols) + ALGO MANAGER RIGHT (4 cols) ── */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           
-          {/* LEFT: Main Straddle Chart Card */}
-          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
+          {/* LEFT: Main Straddle Chart Card + Intraday P&L Trend Card */}
+          <div className="lg:col-span-8 space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
             
             {/* Chart Toolbar & Live Crosshair Legend */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
@@ -1333,6 +1596,105 @@ export default function StraddleAlgoPage({
                 )}
               </div>
             </div>
+          </div>
+
+          {/* INTRADAY P&L TREND CHART (09:15 IST Morning Open → Live, Peak/Bottom & Entry/Exit Times) */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700">
+                  <TrendingUp className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-xs sm:text-sm font-black text-slate-900">
+                    {underlying} Intraday P&amp;L Trend (From 09:15 IST)
+                  </h2>
+                  {hoveredPnlPoint ? (
+                    <div className="flex flex-wrap items-center gap-x-2.5 text-[10px] font-mono text-slate-600">
+                      <span className="font-bold text-slate-800">{hoveredPnlPoint.ist_time}</span>
+                      <span>Net: <strong className={hoveredPnlPoint.pnl >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{hoveredPnlPoint.pnl >= 0 ? '+' : ''}₹{Number(hoveredPnlPoint.pnl).toFixed(2)}</strong></span>
+                      <span>Realized: <strong>{hoveredPnlPoint.realized >= 0 ? '+' : ''}₹{Number(hoveredPnlPoint.realized || 0).toFixed(2)}</strong></span>
+                      <span>Open MTM: <strong>{hoveredPnlPoint.unrealized >= 0 ? '+' : ''}₹{Number(hoveredPnlPoint.unrealized || 0).toFixed(2)}</strong></span>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-500 font-medium">
+                      Full day equity curve • Shows exact Entry/Exit timestamps, Intraday Peak &amp; Bottom drawdown
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Peak, Bottom & Live Day P&L Pills */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
+                  <span className="text-[9px] uppercase font-bold block text-emerald-600">Peak P&amp;L</span>
+                  <span className="font-black">
+                    +₹{Number(livePnlExtremes?.peak_pnl ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                  {livePnlExtremes?.peak_time_ist && (
+                    <span className="text-[9px] text-emerald-700 ml-1">@ {livePnlExtremes.peak_time_ist.slice(7)}</span>
+                  )}
+                </div>
+
+                <div className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800">
+                  <span className="text-[9px] uppercase font-bold block text-rose-600">Bottom P&amp;L</span>
+                  <span className="font-black">
+                    {Number(livePnlExtremes?.bottom_pnl ?? 0) >= 0 ? '+' : ''}₹{Number(livePnlExtremes?.bottom_pnl ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                  {livePnlExtremes?.bottom_time_ist && (
+                    <span className="text-[9px] text-rose-700 ml-1">@ {livePnlExtremes.bottom_time_ist.slice(7)}</span>
+                  )}
+                </div>
+
+                <div className={`px-2.5 py-1 rounded-lg border ${currentPnlSummary.total >= 0 ? 'bg-slate-900 border-slate-800 text-emerald-300' : 'bg-slate-900 border-slate-800 text-rose-300'}`}>
+                  <span className="text-[9px] uppercase font-bold block text-slate-400">Day Net</span>
+                  <span className="font-black">
+                    {currentPnlSummary.total >= 0 ? '+' : ''}₹{Number(currentPnlSummary.total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Entry & Exit Times Ribbon */}
+            {displayedTrades.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                <span className="font-bold text-slate-500 uppercase tracking-wide mr-1">Trades Timeline:</span>
+                {[...displayedTrades].sort((a, b) => a.id - b.id).map((tr, idx) => {
+                  const pnlV = tr.status === 'OPEN' ? Number(tr.unrealized_pnl || 0) : Number(tr.realized_pnl || 0);
+                  const inTime = formatIstTime(tr.entry_ts, false);
+                  const outTime = tr.status === 'CLOSED' && tr.exit_ts ? formatIstTime(tr.exit_ts, false) : 'OPEN';
+                  return (
+                    <span
+                      key={tr.id}
+                      className={`px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                        pnlV >= 0 ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800' : 'bg-rose-50/80 border-rose-200 text-rose-800'
+                      }`}
+                    >
+                      <span className="font-bold text-slate-600">#{idx + 1}</span>
+                      <span>{tr.side} {inTime} → {outTime}</span>
+                      <strong className="ml-0.5">({pnlV >= 0 ? '+' : ''}₹{Math.round(pnlV)})</strong>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* P&L Baseline Chart Canvas */}
+            <div className="relative w-full rounded-xl overflow-hidden border border-slate-100">
+              {isWaiting0916 && (
+                <div className="absolute inset-0 z-20 bg-white/95 flex items-center justify-center text-xs font-bold text-amber-800 gap-2">
+                  <Timer className="w-4 h-4 text-amber-600" />
+                  <span>Intraday P&amp;L curve activates after 09:16 IST once today&apos;s ATM strike locks.</span>
+                </div>
+              )}
+              {!isWaiting0916 && (!chartData?.pnl_history || chartData.pnl_history.length === 0) && !loading && (
+                <div className="absolute inset-0 z-10 bg-slate-50/80 flex items-center justify-center text-xs font-semibold text-slate-500">
+                  No morning 1m bars available yet for today&apos;s {underlying} P&amp;L timeline.
+                </div>
+              )}
+              <div ref={pnlChartContainerRef} className="w-full h-[220px]" />
+            </div>
+          </div>
           </div>
 
           {/* RIGHT: STRADDLE ALGO TRADE & 1m ACTIVITY MANAGER (4 cols) */}
