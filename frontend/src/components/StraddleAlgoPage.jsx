@@ -13,11 +13,13 @@ import {
   ArrowLeft, RefreshCw, Calendar, Activity, Clock, Crosshair, Info,
   BarChart2, Eye, EyeOff, Play, Square, Zap, Hand, TrendingUp,
   TrendingDown, CheckCircle2, AlertTriangle, FileText, ListOrdered, LogOut,
-  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer
+  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer, Lock, Sliders
 } from 'lucide-react';
 import { api } from '../services/api';
 
 const TIMEFRAMES = [1, 2, 3, 5, 10];
+const STRIKE_OFFSETS_NIFTY = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
+const STRIKE_OFFSETS_SENSEX = [0, 100, 200, 300, 400, 500];
 
 // Web Audio API synthesizer for clean non-blocking Entry / Exit alert chimes
 let _sharedAudioCtx = null;
@@ -146,6 +148,7 @@ export default function StraddleAlgoPage({
   const [timeframe, setTimeframe] = useState(1);        // 1, 2, 3, 5, 10 (min)
   const [expiries, setExpiries] = useState([]);
   const [selectedExpiry, setSelectedExpiry] = useState('');
+  const [selectedOffset, setSelectedOffset] = useState(0); // 0 = ATM Straddle, 50..500 = OTM Strangle
 
   const [chartData, setChartData] = useState(null);
   const [algoState, setAlgoState] = useState(null);
@@ -232,12 +235,18 @@ export default function StraddleAlgoPage({
   // 1. Load expiries whenever underlying switches
   useEffect(() => {
     let active = true;
+    const savedCfg = algoState?.configs?.[underlying];
+    if (savedCfg && savedCfg.strike_offset !== undefined && savedCfg.strike_offset !== null) {
+      setSelectedOffset(Number(savedCfg.strike_offset) || 0);
+    }
     api.getExpiries(underlying)
       .then((list) => {
         if (!active) return;
         if (Array.isArray(list) && list.length > 0) {
           setExpiries(list);
-          setSelectedExpiry(list[0].code);
+          const cfgExp = (savedCfg?.expiry_code || '').trim();
+          const matched = cfgExp ? list.find((e) => e.code.toUpperCase() === cfgExp.toUpperCase()) : null;
+          setSelectedExpiry(matched ? matched.code : list[0].code);
         } else {
           setExpiries([]);
           setSelectedExpiry('');
@@ -248,7 +257,7 @@ export default function StraddleAlgoPage({
   }, [underlying]);
 
   // 2. Fetch Straddle chart data + Algo state together
-  const loadStraddleData = async (isBackground = false) => {
+  const loadStraddleData = async (isBackground = false, overrideExp = null, overrideOffset = null) => {
     const reqSeq = ++reqSeqRef.current;
     if (!isBackground) {
       setLoading(true);
@@ -256,9 +265,11 @@ export default function StraddleAlgoPage({
       setRefreshing(true);
     }
     if (!isBackground) setError('');
+    const effExp = overrideExp !== null ? overrideExp : selectedExpiry;
+    const effOff = overrideOffset !== null ? overrideOffset : selectedOffset;
     try {
       const [cRes, sRes] = await Promise.all([
-        api.getStraddleAlgoChart(underlying, timeframe, selectedExpiry),
+        api.getStraddleAlgoChart(underlying, timeframe, effExp, effOff),
         api.getStraddleAlgoState(underlying)
       ]);
       if (reqSeq !== reqSeqRef.current) return;
@@ -271,8 +282,14 @@ export default function StraddleAlgoPage({
       if (sRes && sRes.status === 'success') {
         setAlgoState(sRes);
         const uCfg = sRes.configs?.[underlying];
-        if (!isBackground && uCfg?.lots) {
-          setLotsInput(uCfg.lots);
+        if (!isBackground && uCfg) {
+          if (uCfg.lots) setLotsInput(uCfg.lots);
+          if (uCfg.strike_offset !== undefined && uCfg.strike_offset !== null && overrideOffset === null) {
+            setSelectedOffset(Number(uCfg.strike_offset) || 0);
+          }
+          if (uCfg.expiry_code && overrideExp === null) {
+            setSelectedExpiry(uCfg.expiry_code);
+          }
         }
       }
     } catch (e) {
@@ -293,7 +310,7 @@ export default function StraddleAlgoPage({
     setHoveredBar(null);
     setLiveTickCandle(null);
     loadStraddleData(false);
-  }, [underlying, timeframe, selectedExpiry]);
+  }, [underlying, timeframe, selectedExpiry, selectedOffset]);
 
   // Real-time WebSocket Live Stream Update (No polling interval)
   useEffect(() => {
@@ -984,6 +1001,19 @@ export default function StraddleAlgoPage({
   const candleLogs = algoState?.logs || [];
   const auditLogs = Array.isArray(algoState?.audit_logs) ? algoState.audit_logs : [];
   const isWaiting0916 = Boolean(chartData?.waiting_for_0916 || algoState?.waiting_for_0916 || wsObj?.waiting_for_0916);
+  const offsetOptions = underlying === 'SENSEX' ? STRIKE_OFFSETS_SENSEX : STRIKE_OFFSETS_NIFTY;
+  const activeStrategyLabel = selectedOffset > 0 ? `OTM Strangle (±${selectedOffset})` : 'ATM Straddle';
+  const isConfigLocked = Boolean(
+    currentCfg.config_locked ||
+    chartData?.config_locked ||
+    openTrade ||
+    (istClock.isWeekday && istClock.secOfDay >= (9 * 3600 + 15 * 60) && isAlgoRunning)
+  );
+  const configLockReason = currentCfg.lock_reason || chartData?.lock_reason || (
+    openTrade
+      ? `Locked: An active ${underlying} position is currently OPEN.`
+      : `Locked after 09:15 IST while ${underlying} Algo is running. Stop algo while FLAT to change strikes/expiry.`
+  );
 
   // Live 1-second IST clock tick for Candle Close Countdown, 09:16 lock rollover & midnight nightly refresh
   const lastIstDayRef = useRef(new Date(Date.now() + 19800000).toISOString().slice(0, 10));
@@ -1058,6 +1088,36 @@ export default function StraddleAlgoPage({
   }, [showPastPnlModal, pastPnlDays, pastPnlUnd]);
 
   // Control Handlers
+  const handleUpdateStrategyConfig = async (nextOffset, nextExpiry) => {
+    if (isConfigLocked) {
+      setError(configLockReason);
+      return;
+    }
+    setActionLoading(true);
+    setError('');
+    setAlgoMessage('');
+    try {
+      const res = await api.setStraddleConfig({
+        underlying,
+        strike_offset: nextOffset,
+        expiry_code: nextExpiry
+      });
+      setAlgoState(res);
+      const savedOff = res?.configs?.[underlying]?.strike_offset ?? nextOffset;
+      const savedExp = (res?.configs?.[underlying]?.expiry_code || nextExpiry || '').trim();
+      shouldFitContentRef.current = true;
+      setSelectedOffset(Number(savedOff) || 0);
+      if (savedExp) setSelectedExpiry(savedExp);
+      const stratName = Number(savedOff) > 0 ? `OTM Strangle (±${savedOff} pts)` : 'ATM Straddle (0 pts)';
+      setAlgoMessage(`${underlying} set to ${stratName}${savedExp ? ` • ${savedExp}` : ''}.`);
+      setTimeout(() => setAlgoMessage(''), 4000);
+    } catch (e) {
+      setError(e.message || 'Cannot update strike distance or expiry.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleStartStop = async () => {
     setActionLoading(true);
     setError('');
@@ -1065,12 +1125,12 @@ export default function StraddleAlgoPage({
     try {
       const res = isAlgoRunning
         ? await api.stopStraddleAlgo({ underlying })
-        : await api.startStraddleAlgo({ underlying, lots: lotsInput, expiry_code: selectedExpiry });
+        : await api.startStraddleAlgo({ underlying, lots: lotsInput, expiry_code: selectedExpiry, strike_offset: selectedOffset });
       setAlgoState(res);
       setAlgoMessage(
         isAlgoRunning
-          ? `${underlying} Straddle Algo stopped. Background monitoring paused for ${underlying}.`
-          : `${underlying} Straddle Algo started (${execMode} mode, ${lotsInput} Lot). Monitoring 1m candle closes independently.`
+          ? `${underlying} ${activeStrategyLabel} Algo stopped. Background monitoring paused for ${underlying}.`
+          : `${underlying} ${activeStrategyLabel} Algo started (${execMode} mode, ${lotsInput} Lot). Monitoring 1m candle closes independently.`
       );
       setTimeout(() => setAlgoMessage(''), 5000);
     } catch (e) {
@@ -1154,10 +1214,11 @@ export default function StraddleAlgoPage({
         underlying,
         action,
         lots: lotsInput,
-        expiry_code: selectedExpiry
+        expiry_code: selectedExpiry,
+        strike_offset: selectedOffset
       });
       setAlgoState(res);
-      setAlgoMessage(`Manual ${tradeMode} ${action} order executed for ${underlying} straddle!`);
+      setAlgoMessage(`Manual ${tradeMode} ${action} order executed for ${underlying} ${activeStrategyLabel}!`);
       setTimeout(() => setAlgoMessage(''), 5000);
     } catch (e) {
       setError(e.message || 'Manual straddle order failed.');
@@ -1312,20 +1373,47 @@ export default function StraddleAlgoPage({
               ))}
             </div>
 
-            {/* Expiry Selector */}
-            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-semibold">
-              <Calendar className="w-3.5 h-3.5 text-blue-600" />
-              <select
-                value={selectedExpiry}
-                onChange={(e) => setSelectedExpiry(e.target.value)}
-                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
-              >
-                {expiries.map((exp) => (
-                  <option key={exp.code} value={exp.code}>
-                    {exp.display || exp.code}
-                  </option>
-                ))}
-              </select>
+            {/* Strike Offset (Straddle 0 vs OTM Strangle 50..500) + Expiry Selector */}
+            <div
+              className={`flex flex-wrap items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold border ${
+                isConfigLocked
+                  ? 'bg-amber-50/70 border-amber-300 text-slate-600'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              }`}
+              title={isConfigLocked ? configLockReason : 'Select OTM distance from ATM (0 = Straddle, 50-500 = Strangle) & Expiry. Locked after 09:15 IST while trade/algo is active.'}
+            >
+              <div className="flex items-center gap-1 pr-2 border-r border-slate-200">
+                {isConfigLocked ? <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" /> : <Sliders className="w-3.5 h-3.5 text-purple-600 shrink-0" />}
+                <span className="text-[10px] font-bold uppercase text-slate-500 hidden xl:inline">Dist:</span>
+                <select
+                  value={selectedOffset}
+                  disabled={isConfigLocked || actionLoading}
+                  onChange={(e) => handleUpdateStrategyConfig(Number(e.target.value), selectedExpiry)}
+                  className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-65"
+                >
+                  {offsetOptions.map((off) => (
+                    <option key={off} value={off}>
+                      {off === 0 ? '0 pts (ATM Straddle)' : `±${off} pts (Strangle)`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1 pl-0.5">
+                <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <select
+                  value={selectedExpiry}
+                  disabled={isConfigLocked || actionLoading}
+                  onChange={(e) => handleUpdateStrategyConfig(selectedOffset, e.target.value)}
+                  className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-65"
+                >
+                  {expiries.map((exp) => (
+                    <option key={exp.code} value={exp.code}>
+                      {exp.display || exp.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {/* Refresh Button */}
@@ -1365,19 +1453,21 @@ export default function StraddleAlgoPage({
 
           <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 shadow-2xs">
             <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
-              Anchored ATM Strike
+              {selectedOffset > 0 ? `Strikes (ATM±${selectedOffset})` : 'Anchored ATM Strike'}
             </span>
             <span className="text-sm font-black font-mono text-amber-950">
-              {chartData?.atm_strike || '--'}
+              {chartData?.ce_strike && chartData?.pe_strike && selectedOffset > 0
+                ? `${chartData.ce_strike}CE / ${chartData.pe_strike}PE`
+                : (chartData?.atm_strike || '--')}
             </span>
             <span className="text-[10px] text-amber-700 font-semibold block truncate">
-              {chartData?.expiry_display || chartData?.expiry_code || '--'}
+              {chartData?.atm_strike ? `ATM ${chartData.atm_strike} • ` : ''}{chartData?.expiry_display || chartData?.expiry_code || '--'}
             </span>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-2.5 shadow-2xs">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-              ATM Straddle (CE + PE)
+              {activeStrategyLabel} (CE + PE)
             </span>
             <span className="text-sm font-black font-mono text-blue-700">
               ₹{liveStraddleLtp ? Number(liveStraddleLtp).toFixed(2) : '--'}

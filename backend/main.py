@@ -713,14 +713,16 @@ def get_straddle_algo_chart(
     underlying: str = Query("NIFTY"),
     tf: int = Query(1),
     expiry: Optional[str] = Query(None),
+    strike_offset: Optional[int] = Query(None),
     user: dict = Depends(get_current_user)
 ):
-    """Returns 9:15-open anchored ATM straddle OHLCV + Previous-Day Anchored VWAP + Current-Day VWAP (oc2)"""
+    """Returns 9:15-open anchored ATM straddle / OTM strangle OHLCV + VWAPs + intraday P&L curve"""
     from backend.straddle_algo import straddle_algo_service
     return straddle_algo_service.get_straddle_chart_data(
         underlying=underlying,
         tf=tf,
         expiry_code=expiry,
+        strike_offset=strike_offset,
         user_id=user["id"]
     )
 
@@ -728,6 +730,7 @@ class StraddleAlgoActionRequest(BaseModel):
     underlying: str = "NIFTY"
     lots: Optional[int] = 1
     expiry_code: Optional[str] = None
+    strike_offset: Optional[int] = None
     exec_mode: Optional[str] = None
     trade_mode: Optional[str] = None
     algo_id: Optional[str] = None
@@ -739,10 +742,26 @@ def get_straddle_algo_state(underlying: str = Query("NIFTY"), user: dict = Depen
     from backend.straddle_algo import straddle_algo_service
     return straddle_algo_service.get_algo_state(underlying=underlying)
 
+@app.post("/api/algo/straddle/config")
+def update_straddle_algo_config(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    """Updates strike offset (0 = ATM Straddle, 50..500 = OTM Strangle) and expiry before 09:15 or while FLAT/Stopped"""
+    from backend.straddle_algo import straddle_algo_service
+    try:
+        return straddle_algo_service.set_strike_and_expiry(
+            req.underlying, req.strike_offset, req.expiry_code
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Config update failed: {e}")
+
 @app.post("/api/algo/straddle/start")
 def start_straddle_algo(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
     from backend.straddle_algo import straddle_algo_service
-    return straddle_algo_service.start_algo(req.underlying, req.lots or 1, req.expiry_code)
+    try:
+        return straddle_algo_service.start_algo(req.underlying, req.lots or 1, req.expiry_code, req.strike_offset)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
 @app.post("/api/algo/straddle/stop")
 def stop_straddle_algo(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
@@ -773,7 +792,7 @@ def place_straddle_manual_order(req: StraddleAlgoActionRequest, user: dict = Dep
     from backend.straddle_algo import straddle_algo_service
     try:
         return straddle_algo_service.place_manual_trade(
-            req.underlying, req.action or "SELL", req.lots or 1, req.expiry_code, user_id=user["id"]
+            req.underlying, req.action or "SELL", req.lots or 1, req.expiry_code, req.strike_offset, user_id=user["id"]
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

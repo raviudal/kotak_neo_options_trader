@@ -24,13 +24,13 @@ class StraddleAlgoService:
 
     def __init__(self):
         self.is_running = False
-        # Pure in-memory live 1m broker candles: {(underlying, expiry_code, strike): {candle_ts: bar_dict}}
-        self._mem_candles: Dict[Tuple[str, str, float], Dict[int, Dict[str, Any]]] = {}
-        # Cache timestamps of last Kotak historical 1m pull per (underlying, expiry_code, strike)
-        self._hist_sync_meta: Dict[Tuple[str, str, float], float] = {}
+        # Pure in-memory live 1m broker candles: {(underlying, expiry_code, ce_strike, pe_strike): {candle_ts: bar_dict}}
+        self._mem_candles: Dict[Tuple[str, str, float, float], Dict[int, Dict[str, Any]]] = {}
+        # Cache timestamps of last Kotak historical 1m pull per (underlying, expiry_code, ce_strike, pe_strike)
+        self._hist_sync_meta: Dict[Tuple[str, str, float, float], float] = {}
         # Short in-memory index/option quote cache to avoid duplicate broker hits on UI switches
         self._index_quote_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-        self._opt_quote_cache: Dict[Tuple[str, str, float], Tuple[float, Dict[str, Any]]] = {}
+        self._opt_quote_cache: Dict[Tuple[str, str, float, float], Tuple[float, Dict[str, Any]]] = {}
         # Track previous cumulative broker last_volume per token to compute per-minute traded volume deltas
         self._last_broker_vol: Dict[str, int] = {}
         # Locks per underlying to make 1m close evaluation, 15:15 cutoff & manual trades strictly atomic
@@ -120,6 +120,49 @@ class StraddleAlgoService:
         self._last_reset_date = today_str
         logger.info(f"Straddle Algo nightly reset completed for {today_str} (chart cache & old logs refreshed; trade ledger & SEBI audit preserved).")
         return True
+
+    @staticmethod
+    def _normalize_strike_offset(underlying: str, strike_offset: Any) -> int:
+        """
+        Normalizes OTM distance (0 = ATM Straddle, 50..500 = OTM Strangle) to valid index step multiples.
+        NIFTY step = 50 (0, 50, 100, ..., 500); SENSEX step = 100 (0, 100, 200, 300, 400, 500).
+        """
+        u = (underlying or "NIFTY").upper()
+        step = 100 if u == "SENSEX" else 50
+        try:
+            val = int(round(float(strike_offset or 0)))
+        except Exception:
+            val = 0
+        val = max(0, min(500, val))
+        snapped = int(round(val / step) * step)
+        return max(0, min(500, snapped))
+
+    @staticmethod
+    def _resolve_ce_pe_strikes(atm_strike: float, strike_offset: int) -> Tuple[float, float]:
+        """Computes CE strike (ATM + offset) and PE strike (ATM - offset)."""
+        off = max(0, int(strike_offset or 0))
+        return float(atm_strike + off), float(atm_strike - off)
+
+    def is_strike_or_expiry_locked(self, underlying: str, now_ist: Optional[datetime] = None) -> Tuple[bool, str]:
+        """
+        Enforces when Strike Offset and Expiry may be edited:
+        - Allowed freely before 09:15 IST (pre-market) whenever FLAT.
+        - Locked whenever a trade is OPEN, OR when market has opened (>= 09:15 IST on Mon-Fri)
+          and the algo is running/active.
+        """
+        u = (underlying or "NIFTY").upper()
+        dt = now_ist or datetime.now(IST)
+        open_tr = self._get_open_trade(u)
+        if open_tr:
+            return True, f"Locked: An active {u} position is currently OPEN. Square off first before changing strikes or expiry."
+
+        cfg = self._get_config_row(u)
+        is_weekday = dt.weekday() < 5
+        hhmm = dt.hour * 100 + dt.minute
+        if is_weekday and hhmm >= 915 and cfg.get("is_running"):
+            return True, f"Locked after 09:15 IST while {u} Algo is running. Stop {u} Algo (while FLAT) to modify strike distance or expiry."
+
+        return False, ""
 
     @classmethod
     def get_instance(cls) -> "StraddleAlgoService":
@@ -223,12 +266,14 @@ class StraddleAlgoService:
         self,
         u: str,
         exp_code: str,
-        atm_strike: float,
+        ce_strike: float,
+        pe_strike: float,
         ce_inst,
         pe_inst,
         latest_spot: float = 0.0,
         user_id: int = 1,
-        force_refresh: bool = False
+        force_refresh: bool = False,
+        atm_strike: Optional[float] = None
     ):
         """
         Fetches official 1-minute CE & PE historical candles from Kotak Neo
@@ -238,7 +283,8 @@ class StraddleAlgoService:
         """
         from backend.kotak_service import KotakNeoManager
 
-        key = (u, exp_code, float(atm_strike))
+        key = (u, exp_code, float(ce_strike), float(pe_strike))
+        anchor_strike = float(atm_strike if atm_strike is not None else ((ce_strike + pe_strike) / 2.0))
         now_t = time.time()
         now_ist = datetime.now(IST)
         hhmm = now_ist.hour * 100 + now_ist.minute
@@ -302,7 +348,9 @@ class StraddleAlgoService:
                 matched[ts] = {
                     "underlying": u,
                     "expiry_code": exp_code,
-                    "strike": float(atm_strike),
+                    "strike": anchor_strike,
+                    "ce_strike": float(ce_strike),
+                    "pe_strike": float(pe_strike),
                     "candle_ts": ts,
                     "candle_date": d_str,
                     "ce_open": ce_o, "ce_high": ce_h, "ce_low": ce_l, "ce_close": ce_c, "ce_vol": max(1, ce_v),
@@ -332,7 +380,7 @@ class StraddleAlgoService:
         self._mem_candles[key] = new_series
         self._hist_sync_meta[key] = now_t
 
-    def _get_live_batch_option_quotes(self, user_id: int, ce_inst, pe_inst, cache_key: Optional[Tuple[str, str, float]] = None) -> Dict[str, Dict[str, Any]]:
+    def _get_live_batch_option_quotes(self, user_id: int, ce_inst, pe_inst, cache_key: Optional[Tuple[Any, ...]] = None) -> Dict[str, Dict[str, Any]]:
         from backend.kotak_service import KotakNeoManager
 
         now_t = time.time()
@@ -361,6 +409,8 @@ class StraddleAlgoService:
         u: str,
         exp_code: str,
         atm_strike: float,
+        ce_strike: float,
+        pe_strike: float,
         candle_ts: int,
         date_str: str,
         ce_q: Dict[str, Any],
@@ -388,7 +438,7 @@ class StraddleAlgoService:
         pe_atp = float(pe_q.get("avg_cost") or 0.0)
         broker_atp = round(ce_atp + pe_atp, 2) if (ce_atp > 0 and pe_atp > 0) else 0.0
 
-        key = (u, exp_code, float(atm_strike))
+        key = (u, exp_code, float(ce_strike), float(pe_strike))
         series = self._mem_candles.setdefault(key, {})
 
         # Keep at most last 2 trading sessions (760 1m bars) in RAM to bound memory cleanly
@@ -405,6 +455,8 @@ class StraddleAlgoService:
                 "underlying": u,
                 "expiry_code": exp_code,
                 "strike": float(atm_strike),
+                "ce_strike": float(ce_strike),
+                "pe_strike": float(pe_strike),
                 "candle_ts": int(candle_ts),
                 "candle_date": date_str,
                 "ce_open": ce_ltp, "ce_high": ce_ltp, "ce_low": ce_ltp, "ce_close": ce_ltp,
@@ -578,6 +630,8 @@ class StraddleAlgoService:
             "waiting_for_0916": is_waiting,
             "expiry_code": "" if is_waiting else (cur_bar["expiry_code"] if cur_bar else prev_snap.get("expiry_code", "")),
             "atm_strike": None if is_waiting else (int(cur_bar["strike"]) if cur_bar else prev_snap.get("atm_strike", 0)),
+            "ce_strike": None if is_waiting else (int(cur_bar.get("ce_strike") or cur_bar["strike"]) if cur_bar else prev_snap.get("ce_strike", 0)),
+            "pe_strike": None if is_waiting else (int(cur_bar.get("pe_strike") or cur_bar["strike"]) if cur_bar else prev_snap.get("pe_strike", 0)),
             "ce_ltp": 0.0 if is_waiting else eff_ce,
             "pe_ltp": 0.0 if is_waiting else eff_pe,
             "straddle_ltp": 0.0 if is_waiting else eff_strad,
@@ -632,17 +686,18 @@ class StraddleAlgoService:
                 return
 
             # Resolve exit price from live Kotak quotes if not supplied
+            ex_ce_strike = float(open_trade.get("ce_strike") or open_trade["strike"])
+            ex_pe_strike = float(open_trade.get("pe_strike") or open_trade["strike"])
             ce_px, pe_px = live_ce, live_pe
             if ce_px <= 0 or pe_px <= 0:
                 try:
                     from backend.instrument_master import InstrumentMaster
                     master = InstrumentMaster.get_instance()
                     exp_code = open_trade["expiry_code"]
-                    strike = float(open_trade["strike"])
-                    ce_inst = master.resolve_option(strike, "CE", exp_code, underlying=u)
-                    pe_inst = master.resolve_option(strike, "PE", exp_code, underlying=u)
+                    ce_inst = master.resolve_option(ex_ce_strike, "CE", exp_code, underlying=u)
+                    pe_inst = master.resolve_option(ex_pe_strike, "PE", exp_code, underlying=u)
                     if ce_inst and pe_inst:
-                        q = self._get_live_batch_option_quotes(1, ce_inst, pe_inst, cache_key=(u, exp_code, strike))
+                        q = self._get_live_batch_option_quotes(1, ce_inst, pe_inst, cache_key=(u, exp_code, ex_ce_strike, ex_pe_strike))
                         ce_q = q.get(str(ce_inst.token)) or q.get(ce_inst.trading_symbol) or {}
                         pe_q = q.get(str(pe_inst.token)) or q.get(pe_inst.trading_symbol) or {}
                         ce_px = float(ce_q.get("ltp") or ce_px)
@@ -664,10 +719,11 @@ class StraddleAlgoService:
             prefix = "Previous Session Intraday Cleanup" if is_stale_prev_day else "3:15 PM Intraday Auto Square-Off (15:15 IST)"
             exec_res = self._execute_straddle_legs(
                 u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                ce_strike=ex_ce_strike, pe_strike=ex_pe_strike,
                 side=side_to_close, lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
                 trade_mode=t_mode, trigger_type="EOD_SQOFF", algo_id=algo_id,
                 signal_reason=f"{prefix}: Mandatory EOD Square-Off at {now_ist_str}",
-                strategy_params={"trade_id": open_trade["id"], "rule": "15:15 IST Intraday Cutoff"},
+                strategy_params={"trade_id": open_trade["id"], "rule": "15:15 IST Intraday Cutoff", "ce_strike": ex_ce_strike, "pe_strike": ex_pe_strike},
                 is_exit=True, ref_ce_price=ce_px, ref_pe_price=pe_px
             )
             if not exec_res.get("ok"):
@@ -769,13 +825,18 @@ class StraddleAlgoService:
                             exps = master.get_sorted_expiries(underlying=u)
                             if not exps:
                                 continue
-                            exp_code = exps[0]["code"]
-                            ce_inst = master.resolve_option(atm_strike, "CE", exp_code, underlying=u)
-                            pe_inst = master.resolve_option(atm_strike, "PE", exp_code, underlying=u)
+                            cfg_u = self._get_config_row(u)
+                            cfg_exp = (cfg_u.get("expiry_code") or "").strip()
+                            exp_match = next((e["code"] for e in exps if e["code"].upper() == cfg_exp.upper()), None) if cfg_exp else None
+                            exp_code = exp_match or exps[0]["code"]
+                            off_val = self._normalize_strike_offset(u, cfg_u.get("strike_offset") or 0)
+                            ce_strike, pe_strike = self._resolve_ce_pe_strikes(atm_strike, off_val)
+                            ce_inst = master.resolve_option(ce_strike, "CE", exp_code, underlying=u)
+                            pe_inst = master.resolve_option(pe_strike, "PE", exp_code, underlying=u)
                             if ce_inst and pe_inst:
                                 targets.append({"segment": ce_inst.exchange_segment, "token": ce_inst.token, "symbol": ce_inst.trading_symbol})
                                 targets.append({"segment": pe_inst.exchange_segment, "token": pe_inst.token, "symbol": pe_inst.trading_symbol})
-                                resolved_meta[u] = (exp_code, atm_strike, ce_inst, pe_inst, spot_live)
+                                resolved_meta[u] = (exp_code, atm_strike, ce_strike, pe_strike, ce_inst, pe_inst, spot_live)
 
                         if len(targets) > 2:
                             quotes = await asyncio.to_thread(manager.get_batch_quotes, targets)
@@ -807,7 +868,7 @@ class StraddleAlgoService:
                             candle_ts = int(minute_dt.timestamp())
                             date_str = minute_dt.strftime("%Y-%m-%d")
 
-                            for u, (exp_code, atm_strike, ce_inst, pe_inst, spot_live) in resolved_meta.items():
+                            for u, (exp_code, atm_strike, ce_strike, pe_strike, ce_inst, pe_inst, spot_live) in resolved_meta.items():
                                 fresh_spot = market_engine.sensex_spot if u == "SENSEX" else market_engine.nifty_spot
                                 if fresh_spot and fresh_spot > 0:
                                     spot_live = fresh_spot
@@ -825,7 +886,7 @@ class StraddleAlgoService:
                                 market_engine.symbol_ltp_cache[pe_inst.trading_symbol] = pe_ltp
 
                                 cur_bar = self._record_tick_in_memory(
-                                    u, exp_code, atm_strike, candle_ts, date_str,
+                                    u, exp_code, atm_strike, ce_strike, pe_strike, candle_ts, date_str,
                                     ce_q, pe_q, ce_inst.token, pe_inst.token, spot_live
                                 )
 
@@ -839,10 +900,10 @@ class StraddleAlgoService:
                             # Fetch updated 1-minute historical bars from Kotak every 60s
                             if (time.time() - self._last_hist_sync_wall) >= 60.0:
                                 self._last_hist_sync_wall = time.time()
-                                for u, (exp_code, atm_strike, ce_inst, pe_inst, spot_live) in resolved_meta.items():
+                                for u, (exp_code, atm_strike, ce_strike, pe_strike, ce_inst, pe_inst, spot_live) in resolved_meta.items():
                                     await asyncio.to_thread(
                                         self._sync_kotak_historical_straddle,
-                                        u, exp_code, atm_strike, ce_inst, pe_inst, spot_live, 1, True
+                                        u, exp_code, ce_strike, pe_strike, ce_inst, pe_inst, spot_live, 1, True, atm_strike
                                     )
 
                 # Evaluate independent NIFTY & SENSEX 1m Straddle Algos + 15:15 cutoff periodically (every 3s)
@@ -863,12 +924,14 @@ class StraddleAlgoService:
         underlying: str = "NIFTY",
         tf: int = 1,
         expiry_code: Optional[str] = None,
+        strike_offset: Optional[int] = None,
         user_id: int = 1
     ) -> Dict[str, Any]:
         """
-        Builds ATM Straddle OHLCV chart strictly from live broker (Kotak Neo) 1-minute candles
+        Builds ATM Straddle / OTM Strangle OHLCV chart strictly from live broker (Kotak Neo) 1-minute candles
         held in RAM (zero SQLite option candle storage, zero Black-Scholes fake estimates).
         - ATM Strike: Anchored to today's 09:15 Open from Kotak Quotes.
+        - CE Strike = ATM + strike_offset; PE Strike = ATM - strike_offset (0 = Straddle, 50..500 = Strangle).
         - VWAP Source: (open + close) / 2.
         """
         from backend.instrument_master import InstrumentMaster
@@ -885,14 +948,20 @@ class StraddleAlgoService:
         today_str = now_ist.strftime("%Y-%m-%d")
         self._run_nightly_reset_if_needed(now_ist)
 
+        cfg = self._get_config_row(u)
+        off_val = self._normalize_strike_offset(u, strike_offset if strike_offset is not None else (cfg.get("strike_offset") or 0))
+        eff_exp_input = expiry_code if (expiry_code is not None and str(expiry_code).strip() != "") else ((cfg.get("expiry_code") or "").strip() or None)
+        config_locked, lock_reason = self.is_strike_or_expiry_locked(u, now_ist)
+
         # Hold in WAITING state before 09:16 IST on trading days: do NOT calculate ATM or plot yesterday's ATM chart
         if self._is_waiting_for_0916(now_ist):
             master = InstrumentMaster.get_instance()
             exps = master.get_sorted_expiries(underlying=u)
-            exp_code = expiry_code if expiry_code else (exps[0]["code"] if exps else "")
+            exp_code = eff_exp_input or (exps[0]["code"] if exps else "")
             exp_display = exp_code
             for e in exps:
-                if e["code"] == exp_code:
+                if e["code"].upper() == exp_code.upper():
+                    exp_code = e["code"]
                     exp_display = e.get("display") or exp_code
                     break
             return {
@@ -902,10 +971,17 @@ class StraddleAlgoService:
                 "tf": tf_val,
                 "expiry_code": exp_code,
                 "expiry_display": exp_display,
+                "strike_offset": off_val,
+                "strategy_type": "ATM Straddle" if off_val == 0 else f"OTM Strangle (±{off_val})",
+                "config_locked": config_locked,
+                "lock_reason": lock_reason,
                 "atm_strike": None,
+                "ce_strike": None,
+                "pe_strike": None,
                 "lot_size": 20 if is_sensex else 65,
                 "message": "Waiting for 09:16 IST to lock today's 09:15 ATM strike. Previous day ATM chart is hidden until 09:16 IST.",
                 "trades": self._get_trades_for_dates(u, [today_str]),
+                "pnl_history": [],
                 "candles": [],
                 "data_stats": {
                     "total_1m_bars": 0,
@@ -930,6 +1006,7 @@ class StraddleAlgoService:
             }
 
         atm_strike = float(round(curr_915_open / step) * step)
+        ce_strike, pe_strike = self._resolve_ce_pe_strikes(atm_strike, off_val)
 
         # 2. Resolve CE and PE instruments from InstrumentMaster
         master = InstrumentMaster.get_instance()
@@ -938,23 +1015,28 @@ class StraddleAlgoService:
             return {"status": "error", "message": f"No expiries loaded for {u}", "candles": []}
 
         selected_exp_obj = expiries[0]
-        if expiry_code:
-            match = next((e for e in expiries if e["code"].upper() == expiry_code.upper()), None)
+        if eff_exp_input:
+            match = next((e for e in expiries if e["code"].upper() == eff_exp_input.upper()), None)
             if match:
                 selected_exp_obj = match
 
         exp_code = selected_exp_obj["code"]
         exp_display = selected_exp_obj["display"]
 
-        ce_inst = master.resolve_option(atm_strike, "CE", exp_code, underlying=u)
-        pe_inst = master.resolve_option(atm_strike, "PE", exp_code, underlying=u)
+        ce_inst = master.resolve_option(ce_strike, "CE", exp_code, underlying=u)
+        pe_inst = master.resolve_option(pe_strike, "PE", exp_code, underlying=u)
         if not ce_inst or not pe_inst:
-            return {"status": "error", "message": f"Could not resolve {u} {int(atm_strike)} CE/PE for {exp_code}", "candles": []}
+            return {
+                "status": "error",
+                "message": f"Could not resolve {u} {int(ce_strike)} CE / {int(pe_strike)} PE for {exp_code}",
+                "candles": []
+            }
 
         # 3. Sync 2-day 1m historical CE+PE candles from Kotak Neo in RAM (cached 55s market / 300s off-market)
-        key = (u, exp_code, float(atm_strike))
+        key = (u, exp_code, float(ce_strike), float(pe_strike))
         self._sync_kotak_historical_straddle(
-            u, exp_code, atm_strike, ce_inst, pe_inst, latest_spot=latest_spot, user_id=user_id
+            u, exp_code, ce_strike, pe_strike, ce_inst, pe_inst,
+            latest_spot=latest_spot, user_id=user_id, atm_strike=atm_strike
         )
 
         # 4. Fetch live batch option quotes from Kotak Neo for current tick & ATP
@@ -962,8 +1044,8 @@ class StraddleAlgoService:
         ce_q = quotes.get(str(ce_inst.token)) or quotes.get(ce_inst.trading_symbol) or {}
         pe_q = quotes.get(str(pe_inst.token)) or quotes.get(pe_inst.trading_symbol) or {}
 
-        ce_live_ltp = float(ce_q.get("ltp") or market_engine.get_option_price(ce_inst.trading_symbol, atm_strike, "CE", ce_inst.token) or 0.0)
-        pe_live_ltp = float(pe_q.get("ltp") or market_engine.get_option_price(pe_inst.trading_symbol, atm_strike, "PE", pe_inst.token) or 0.0)
+        ce_live_ltp = float(ce_q.get("ltp") or market_engine.get_option_price(ce_inst.trading_symbol, ce_strike, "CE", ce_inst.token) or 0.0)
+        pe_live_ltp = float(pe_q.get("ltp") or market_engine.get_option_price(pe_inst.trading_symbol, pe_strike, "PE", pe_inst.token) or 0.0)
         ce_atp = float(ce_q.get("avg_cost") or 0.0)
         pe_atp = float(pe_q.get("avg_cost") or 0.0)
         broker_atp = round(ce_atp + pe_atp, 2) if (ce_atp > 0 and pe_atp > 0) else None
@@ -982,7 +1064,7 @@ class StraddleAlgoService:
                 snap_dt = now_ist.replace(second=0, microsecond=0)
                 snap_ts = int(snap_dt.timestamp())
                 self._record_tick_in_memory(
-                    u, exp_code, atm_strike, snap_ts, today_str,
+                    u, exp_code, atm_strike, ce_strike, pe_strike, snap_ts, today_str,
                     ce_q, pe_q, ce_inst.token, pe_inst.token, latest_spot
                 )
             elif not series_map:
@@ -996,6 +1078,8 @@ class StraddleAlgoService:
                     "underlying": u,
                     "expiry_code": exp_code,
                     "strike": float(atm_strike),
+                    "ce_strike": float(ce_strike),
+                    "pe_strike": float(pe_strike),
                     "candle_ts": snap_ts,
                     "candle_date": snap_dt.strftime("%Y-%m-%d"),
                     "ce_open": ce_live_ltp, "ce_high": ce_live_ltp, "ce_low": ce_live_ltp, "ce_close": ce_live_ltp,
@@ -1172,7 +1256,13 @@ class StraddleAlgoService:
             "tf": tf_val,
             "expiry_code": exp_code,
             "expiry_display": exp_display,
+            "strike_offset": off_val,
+            "strategy_type": "ATM Straddle" if off_val == 0 else f"OTM Strangle (±{off_val})",
+            "config_locked": config_locked,
+            "lock_reason": lock_reason,
             "atm_strike": int(atm_strike),
+            "ce_strike": int(ce_strike),
+            "pe_strike": int(pe_strike),
             "lot_size": int(ce_inst.lot_size or (20 if is_sensex else 65)),
             "open_915": round(curr_915_open, 2),
             "live_spot": round(latest_spot, 2),
@@ -1442,10 +1532,12 @@ class StraddleAlgoService:
         is_exit: bool = False,
         ref_ce_price: float = 0.0,
         ref_pe_price: float = 0.0,
-        user_id: int = 1
+        user_id: int = 1,
+        ce_strike: Optional[float] = None,
+        pe_strike: Optional[float] = None
     ) -> Dict[str, Any]:
         """
-        Unified Paper/Real broker execution wrapper for CE+PE straddle legs with full SEBI audit logging.
+        Unified Paper/Real broker execution wrapper for CE+PE straddle/strangle legs with full SEBI audit logging.
         """
         from backend.instrument_master import InstrumentMaster
         from backend.kotak_service import KotakNeoManager
@@ -1454,11 +1546,13 @@ class StraddleAlgoService:
         trans = "S" if side.upper() == "SELL" else "B"
         action_word = "SELL" if trans == "S" else "BUY"
 
+        eff_ce_strike = float(ce_strike if ce_strike is not None else atm_strike)
+        eff_pe_strike = float(pe_strike if pe_strike is not None else atm_strike)
         master = InstrumentMaster.get_instance()
-        ce_inst = master.resolve_option(atm_strike, "CE", exp_code, underlying=u)
-        pe_inst = master.resolve_option(atm_strike, "PE", exp_code, underlying=u)
+        ce_inst = master.resolve_option(eff_ce_strike, "CE", exp_code, underlying=u)
+        pe_inst = master.resolve_option(eff_pe_strike, "PE", exp_code, underlying=u)
         if not ce_inst or not pe_inst:
-            raise RuntimeError(f"Could not resolve {u} {int(atm_strike)} CE/PE for expiry {exp_code}")
+            raise RuntimeError(f"Could not resolve {u} {int(eff_ce_strike)} CE / {int(eff_pe_strike)} PE for expiry {exp_code}")
 
         ce_px = float(ref_ce_price or 0.0)
         pe_px = float(ref_pe_price or 0.0)
@@ -1712,6 +1806,7 @@ class StraddleAlgoService:
                 underlying=u,
                 tf=1,
                 expiry_code=cfg.get("expiry_code") or None,
+                strike_offset=self._normalize_strike_offset(u, cfg.get("strike_offset") or 0),
                 user_id=1
             )
             if chart_res.get("status") != "success" or not chart_res.get("candles"):
@@ -1720,6 +1815,9 @@ class StraddleAlgoService:
             now_ts = int(time.time())
             exp_code = chart_res.get("expiry_code")
             atm_strike = float(chart_res.get("atm_strike") or 0)
+            ce_strike = float(chart_res.get("ce_strike") or atm_strike)
+            pe_strike = float(chart_res.get("pe_strike") or atm_strike)
+            off_val = int(chart_res.get("strike_offset") or 0)
             ce_sym = chart_res.get("ce_symbol") or ""
             pe_sym = chart_res.get("pe_symbol") or ""
             lot_size = int(chart_res.get("lot_size") or (20 if u == "SENSEX" else 65))
@@ -1772,7 +1870,8 @@ class StraddleAlgoService:
                 strat_snapshot = {
                     "candle_time_ist": b_ist,
                     "open": b_open, "high": b_high, "low": float(b["low"]), "close": b_close,
-                    "curr_day_vwap": b_vwap, "atm_strike": atm_strike, "expiry": exp_code,
+                    "curr_day_vwap": b_vwap, "atm_strike": atm_strike, "ce_strike": ce_strike,
+                    "pe_strike": pe_strike, "strike_offset": off_val, "expiry": exp_code,
                     "spot": b.get("spot_close"), "lots": lots, "quantity": quantity
                 }
 
@@ -1782,10 +1881,13 @@ class StraddleAlgoService:
                     above_streak = 0
                     if open_trade:
                         ot_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+                        ex_ce_s = float(open_trade.get("ce_strike") or open_trade["strike"])
+                        ex_pe_s = float(open_trade.get("pe_strike") or open_trade["strike"])
                         side_to_close = "BUY" if open_trade["side"] == "SELL" else "SELL"
                         eod_reason = f"[Rule4 15:15 Cutoff: ✓] Closing {open_trade['side']} @ ₹{b_close:.2f}"
                         exec_res = self._execute_straddle_legs(
                             u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                            ce_strike=ex_ce_s, pe_strike=ex_pe_s,
                             side=side_to_close, lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
                             trade_mode=ot_mode, trigger_type="EOD_SQOFF", algo_id=algo_id,
                             signal_reason=eod_reason, strategy_params=strat_snapshot,
@@ -1868,6 +1970,7 @@ class StraddleAlgoService:
                                     )
                                     exec_res = self._execute_straddle_legs(
                                         u=u, exp_code=exp_code, atm_strike=atm_strike,
+                                        ce_strike=ce_strike, pe_strike=pe_strike,
                                         side="SELL", lots=lots, quantity=quantity,
                                         trade_mode=trade_mode, trigger_type="AUTO", algo_id=algo_id,
                                         signal_reason=sig_reason, strategy_params=strat_snapshot,
@@ -1883,14 +1986,14 @@ class StraddleAlgoService:
                                         with get_db() as conn:
                                             conn.execute("""
                                                 INSERT INTO straddle_algo_trades (
-                                                    underlying, expiry_code, strike, ce_symbol, pe_symbol,
+                                                    underlying, expiry_code, strike, ce_strike, pe_strike, ce_symbol, pe_symbol,
                                                     side, mode, trade_mode, algo_id, lots, quantity,
                                                     entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
                                                     entry_straddle_price, entry_vwap, entry_reason,
                                                     ce_entry_order_id, pe_entry_order_id, status, is_paper
-                                                ) VALUES (?, ?, ?, ?, ?, 'SELL', 'AUTO', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
+                                                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SELL', 'AUTO', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
                                             """, (
-                                                u, exp_code, atm_strike, ce_sym, pe_sym,
+                                                u, exp_code, atm_strike, ce_strike, pe_strike, ce_sym, pe_sym,
                                                 trade_mode, algo_id, lots, quantity, b_ts, b_ist,
                                                 ce_en, pe_en, entry_px, b_vwap, sig_reason,
                                                 exec_res.get("ce_order_id"), exec_res.get("pe_order_id"), is_p_flag
@@ -1931,9 +2034,12 @@ class StraddleAlgoService:
                     if exec_mode == "AUTO":
                         if above_streak >= 2:
                             ot_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+                            ex_ce_s = float(open_trade.get("ce_strike") or open_trade["strike"])
+                            ex_pe_s = float(open_trade.get("pe_strike") or open_trade["strike"])
                             exit_sig = f"[Exit Close>VWAP: ✓ (2/2 consecutive)] C ₹{b_close:.2f} > VWAP ₹{b_vwap:.2f} → Exiting {ot_mode} SHORT."
                             exec_res = self._execute_straddle_legs(
                                 u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                                ce_strike=ex_ce_s, pe_strike=ex_pe_s,
                                 side="BUY", lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
                                 trade_mode=ot_mode, trigger_type="AUTO", algo_id=algo_id,
                                 signal_reason=exit_sig, strategy_params=strat_snapshot,
@@ -2006,7 +2112,13 @@ class StraddleAlgoService:
                 conn.commit()
             self._refresh_ws_meta(u)
 
-    def start_algo(self, underlying: str, lots: int = 1, expiry_code: Optional[str] = None) -> Dict[str, Any]:
+    def start_algo(
+        self,
+        underlying: str,
+        lots: int = 1,
+        expiry_code: Optional[str] = None,
+        strike_offset: Optional[int] = None
+    ) -> Dict[str, Any]:
         u = underlying.upper()
         if u not in ("NIFTY", "SENSEX"):
             u = "NIFTY"
@@ -2014,7 +2126,15 @@ class StraddleAlgoService:
         lock = self._algo_locks[u]
         with lock:
             cfg = self._get_config_row(u)
-            exp_val = expiry_code if expiry_code is not None else (cfg.get("expiry_code") or "")
+            cur_exp = (cfg.get("expiry_code") or "").strip()
+            cur_off = self._normalize_strike_offset(u, cfg.get("strike_offset") or 0)
+            exp_val = expiry_code.strip() if expiry_code is not None else cur_exp
+            off_val = self._normalize_strike_offset(u, strike_offset) if strike_offset is not None else cur_off
+
+            is_locked, lock_reason = self.is_strike_or_expiry_locked(u)
+            if is_locked and (exp_val != cur_exp or off_val != cur_off):
+                raise ValueError(lock_reason)
+
             lots_val = max(1, int(lots or cfg.get("lots") or 1))
 
             now_ist = datetime.now(IST)
@@ -2024,7 +2144,9 @@ class StraddleAlgoService:
             baseline_ts = 0 if is_waiting else int(cfg.get("last_eval_candle_ts") or 0)
 
             if not is_waiting:
-                chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val or None, user_id=1)
+                chart_res = self.get_straddle_chart_data(
+                    underlying=u, tf=1, expiry_code=exp_val or None, strike_offset=off_val, user_id=1
+                )
                 closed_curr = [
                     c for c in (chart_res.get("candles") or [])
                     if c.get("session") == "CURR" and c.get("curr_day_vwap") is not None and (int(c["time"]) + 60) <= now_ts
@@ -2035,6 +2157,7 @@ class StraddleAlgoService:
                     today_0915_ts = int(now_ist.replace(hour=9, minute=15, second=0, microsecond=0).timestamp())
                     if baseline_ts < today_0915_ts:
                         baseline_ts = int(latest_closed["time"])
+                        strat_lbl = f"OTM Strangle ±{off_val}" if off_val > 0 else f"ATM {chart_res.get('atm_strike')}"
                         self._insert_algo_log(
                             u, baseline_ts, latest_closed["ist_time"], latest_closed["date"],
                             float(chart_res.get("atm_strike") or 0),
@@ -2043,19 +2166,71 @@ class StraddleAlgoService:
                             float(latest_closed["curr_day_vwap"]),
                             cfg.get("position_status", "FLAT"), cfg.get("position_status", "FLAT"),
                             0, 0, "ALGO_STARTED",
-                            f"Started {u} Straddle Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot) anchored at 09:15 ATM {chart_res.get('atm_strike')}. Auto square-off at 15:15 IST."
+                            f"Started {u} {strat_lbl} Algo ({cfg.get('exec_mode', 'AUTO')} mode, {lots_val} Lot). Auto square-off at 15:15 IST."
                         )
 
             with get_db() as conn:
                 conn.execute("""
                     UPDATE straddle_algo_config
-                    SET is_running = 1, lots = ?, expiry_code = ?, below_vwap_streak = 0, above_vwap_streak = 0,
+                    SET is_running = 1, lots = ?, expiry_code = ?, strike_offset = ?,
+                        below_vwap_streak = 0, above_vwap_streak = 0,
                         last_eval_candle_ts = ?, started_at = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE underlying = ?
-                """, (lots_val, exp_val, baseline_ts, now_ist.isoformat(), u))
+                """, (lots_val, exp_val, off_val, baseline_ts, now_ist.isoformat(), u))
                 conn.commit()
             self._refresh_ws_meta(u)
 
+        return self.get_algo_state(u)
+
+    def set_strike_and_expiry(
+        self,
+        underlying: str,
+        strike_offset: Optional[int] = None,
+        expiry_code: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Updates strike_offset (0 = ATM Straddle, 50..500 = OTM Strangle) and/or expiry_code.
+        Blocked whenever an intraday position is OPEN OR after 09:15 IST while the algo is running.
+        """
+        u = underlying.upper()
+        if u not in ("NIFTY", "SENSEX"):
+            u = "NIFTY"
+
+        lock = self._algo_locks[u]
+        with lock:
+            is_locked, lock_reason = self.is_strike_or_expiry_locked(u)
+            if is_locked:
+                raise ValueError(lock_reason)
+
+            cfg = self._get_config_row(u)
+            new_off = self._normalize_strike_offset(u, strike_offset) if strike_offset is not None else self._normalize_strike_offset(u, cfg.get("strike_offset") or 0)
+            new_exp = expiry_code.strip() if expiry_code is not None else (cfg.get("expiry_code") or "")
+
+            changed = (
+                new_off != self._normalize_strike_offset(u, cfg.get("strike_offset") or 0)
+                or new_exp != (cfg.get("expiry_code") or "")
+            )
+            with get_db() as conn:
+                if changed:
+                    conn.execute("""
+                        UPDATE straddle_algo_config
+                        SET strike_offset = ?, expiry_code = ?,
+                            below_vwap_streak = 0, above_vwap_streak = 0,
+                            last_eval_candle_ts = 0, updated_at = CURRENT_TIMESTAMP
+                        WHERE underlying = ?
+                    """, (new_off, new_exp, u))
+                else:
+                    conn.execute("""
+                        UPDATE straddle_algo_config
+                        SET strike_offset = ?, expiry_code = ?, updated_at = CURRENT_TIMESTAMP
+                        WHERE underlying = ?
+                    """, (new_off, new_exp, u))
+                conn.commit()
+
+            if changed:
+                self._vwap_bases.pop(u, None)
+                self._live_ws_snapshot.pop(u, None)
+            self._refresh_ws_meta(u)
         return self.get_algo_state(u)
 
     def stop_algo(self, underlying: str) -> Dict[str, Any]:
@@ -2134,9 +2309,17 @@ class StraddleAlgoService:
             self._refresh_ws_meta(u)
         return self.get_algo_state(u)
 
-    def place_manual_trade(self, underlying: str, action: str, lots: int = 1, expiry_code: Optional[str] = None, user_id: int = 1) -> Dict[str, Any]:
+    def place_manual_trade(
+        self,
+        underlying: str,
+        action: str,
+        lots: int = 1,
+        expiry_code: Optional[str] = None,
+        strike_offset: Optional[int] = None,
+        user_id: int = 1
+    ) -> Dict[str, Any]:
         """
-        Places a Paper or Real Broker manual Straddle SELL or BUY/EXIT order with SEBI audit tracking.
+        Places a Paper or Real Broker manual Straddle/Strangle SELL or BUY/EXIT order with SEBI audit tracking.
         Enforces 15:15 IST intraday cutoff (no new entries at or after 3:15 PM IST).
         """
         u = underlying.upper()
@@ -2163,13 +2346,18 @@ class StraddleAlgoService:
             trade_mode = "REAL" if str(cfg.get("trade_mode") or "PAPER").upper() == "REAL" else "PAPER"
             algo_id = str(cfg.get("algo_id") or f"SEBI_STRADDLE_{u}_V1")
             exp_val = expiry_code or cfg.get("expiry_code") or None
+            off_val = self._normalize_strike_offset(u, strike_offset if strike_offset is not None else (cfg.get("strike_offset") or 0))
             lots_val = max(1, int(lots or cfg.get("lots") or 1))
-            chart_res = self.get_straddle_chart_data(underlying=u, tf=1, expiry_code=exp_val, user_id=user_id)
+            chart_res = self.get_straddle_chart_data(
+                underlying=u, tf=1, expiry_code=exp_val, strike_offset=off_val, user_id=user_id
+            )
             if chart_res.get("status") != "success":
                 raise RuntimeError(chart_res.get("message") or "Could not fetch live straddle quote")
 
             exp_code = chart_res["expiry_code"]
             atm_strike = float(chart_res["atm_strike"])
+            ce_strike = float(chart_res.get("ce_strike") or atm_strike)
+            pe_strike = float(chart_res.get("pe_strike") or atm_strike)
             ce_sym = chart_res["ce_symbol"]
             pe_sym = chart_res["pe_symbol"]
             ce_ltp = float(chart_res["ce_ltp"])
@@ -2184,17 +2372,21 @@ class StraddleAlgoService:
             now_date = now_ist.strftime("%Y-%m-%d")
 
             strat_snapshot = {
-                "trigger": "MANUAL", "atm_strike": atm_strike, "expiry": exp_code,
+                "trigger": "MANUAL", "atm_strike": atm_strike, "ce_strike": ce_strike,
+                "pe_strike": pe_strike, "strike_offset": off_val, "expiry": exp_code,
                 "curr_day_vwap": curr_vwap, "spot": chart_res.get("live_spot"),
                 "ce_ltp": ce_ltp, "pe_ltp": pe_ltp, "lots": lots_val, "quantity": quantity
             }
 
             if open_trade and (act == "EXIT" or (act == "BUY" and open_trade["side"] == "SELL") or (act == "SELL" and open_trade["side"] == "BUY")):
                 ot_mode = str(open_trade.get("trade_mode") or ("PAPER" if open_trade.get("is_paper", 1) else "REAL")).upper()
+                ex_ce_s = float(open_trade.get("ce_strike") or open_trade["strike"])
+                ex_pe_s = float(open_trade.get("pe_strike") or open_trade["strike"])
                 close_side = "BUY" if open_trade["side"] == "SELL" else "SELL"
                 sig_reason = f"Manual {act} ({ot_mode} Square-Off) initiated by user @ live ₹{strad_ltp:.2f} (VWAP ₹{curr_vwap:.2f})"
                 exec_res = self._execute_straddle_legs(
                     u=u, exp_code=open_trade["expiry_code"], atm_strike=float(open_trade["strike"]),
+                    ce_strike=ex_ce_s, pe_strike=ex_pe_s,
                     side=close_side, lots=int(open_trade["lots"]), quantity=int(open_trade["quantity"]),
                     trade_mode=ot_mode, trigger_type="MANUAL", algo_id=algo_id,
                     signal_reason=sig_reason, strategy_params=strat_snapshot,
@@ -2237,9 +2429,11 @@ class StraddleAlgoService:
                 if act == "EXIT":
                     raise ValueError(f"No open {u} straddle position to exit.")
                 side = act
-                sig_reason = f"Manual {trade_mode} Straddle {side} ({lots_val} Lot / {quantity} Qty) @ live ₹{strad_ltp:.2f} (CE ₹{ce_ltp:.2f} + PE ₹{pe_ltp:.2f})"
+                strat_lbl = f"Strangle ±{off_val}" if off_val > 0 else "Straddle"
+                sig_reason = f"Manual {trade_mode} {strat_lbl} {side} ({lots_val} Lot / {quantity} Qty) @ live ₹{strad_ltp:.2f} (CE ₹{ce_ltp:.2f} + PE ₹{pe_ltp:.2f})"
                 exec_res = self._execute_straddle_legs(
                     u=u, exp_code=exp_code, atm_strike=atm_strike,
+                    ce_strike=ce_strike, pe_strike=pe_strike,
                     side=side, lots=lots_val, quantity=quantity,
                     trade_mode=trade_mode, trigger_type="MANUAL", algo_id=algo_id,
                     signal_reason=sig_reason, strategy_params=strat_snapshot,
@@ -2252,18 +2446,18 @@ class StraddleAlgoService:
                 pe_en = float(exec_res.get("pe_price") or pe_ltp)
                 entry_strad = round(ce_en + pe_en, 2)
                 is_p_flag = 1 if trade_mode == "PAPER" else 0
-                reason = f"Manual {trade_mode} Straddle {side} ({lots_val}L / {quantity} Qty) @ ₹{entry_strad:.2f}"
+                reason = f"Manual {trade_mode} {strat_lbl} {side} ({lots_val}L / {quantity} Qty) @ ₹{entry_strad:.2f}"
                 with get_db() as conn:
                     conn.execute("""
                         INSERT INTO straddle_algo_trades (
-                            underlying, expiry_code, strike, ce_symbol, pe_symbol,
+                            underlying, expiry_code, strike, ce_strike, pe_strike, ce_symbol, pe_symbol,
                             side, mode, trade_mode, algo_id, lots, quantity,
                             entry_ts, entry_time_ist, entry_ce_price, entry_pe_price,
                             entry_straddle_price, entry_vwap, entry_reason,
                             ce_entry_order_id, pe_entry_order_id, status, is_paper
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
                     """, (
-                        u, exp_code, atm_strike, ce_sym, pe_sym, side, trade_mode, algo_id,
+                        u, exp_code, atm_strike, ce_strike, pe_strike, ce_sym, pe_sym, side, trade_mode, algo_id,
                         lots_val, quantity, now_ts, now_ist_str,
                         ce_en, pe_en, entry_strad, curr_vwap, reason,
                         exec_res.get("ce_order_id"), exec_res.get("pe_order_id"), is_p_flag
@@ -2442,10 +2636,14 @@ class StraddleAlgoService:
         self._run_nightly_reset_if_needed(now_ist)
         is_waiting = self._is_waiting_for_0916(now_ist)
 
-        configs = {
-            "NIFTY": self._get_config_row("NIFTY"),
-            "SENSEX": self._get_config_row("SENSEX")
-        }
+        configs = {}
+        for sym in ("NIFTY", "SENSEX"):
+            cfg_sym = self._get_config_row(sym)
+            cfg_sym["strike_offset"] = self._normalize_strike_offset(sym, cfg_sym.get("strike_offset") or 0)
+            c_locked, c_reason = self.is_strike_or_expiry_locked(sym, now_ist)
+            cfg_sym["config_locked"] = c_locked
+            cfg_sym["lock_reason"] = c_reason
+            configs[sym] = cfg_sym
 
         with get_db() as conn:
             u_logs = [dict(r) for r in conn.execute("SELECT * FROM straddle_algo_logs WHERE underlying = ? ORDER BY candle_ts DESC LIMIT 120", (u,)).fetchall()]
@@ -2455,7 +2653,12 @@ class StraddleAlgoService:
         if not is_waiting:
             for sym in ("NIFTY", "SENSEX"):
                 try:
-                    c_data = self.get_straddle_chart_data(sym, tf=1, expiry_code=configs[sym].get("expiry_code") or None, user_id=1)
+                    c_data = self.get_straddle_chart_data(
+                        sym, tf=1,
+                        expiry_code=configs[sym].get("expiry_code") or None,
+                        strike_offset=configs[sym].get("strike_offset"),
+                        user_id=1
+                    )
                     if c_data.get("status") == "success":
                         ce_l = float(c_data.get("ce_ltp") or 0.0)
                         pe_l = float(c_data.get("pe_ltp") or 0.0)
@@ -2467,7 +2670,10 @@ class StraddleAlgoService:
                             "pe_ltp": pe_l,
                             "curr_day_vwap": c_data.get("curr_day_vwap"),
                             "broker_atp": c_data.get("broker_atp"),
-                            "atm_strike": c_data.get("atm_strike")
+                            "atm_strike": c_data.get("atm_strike"),
+                            "ce_strike": c_data.get("ce_strike"),
+                            "pe_strike": c_data.get("pe_strike"),
+                            "strike_offset": c_data.get("strike_offset")
                         }
                 except Exception:
                     pass
