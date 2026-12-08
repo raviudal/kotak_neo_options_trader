@@ -36,7 +36,8 @@ export default function OptionLegChartPanel({
   onExitAll,
   onSetSl,
   actionLoading = false,
-  height = 290
+  height = 290,
+  darkMode = false
 }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
@@ -125,6 +126,22 @@ export default function OptionLegChartPanel({
       chartRef.current = null;
     };
   }, [height]);
+
+  useEffect(() => {
+    if (!chartRef.current) return;
+    chartRef.current.applyOptions({
+      layout: {
+        background: { color: darkMode ? '#0f172a' : '#ffffff' },
+        textColor: darkMode ? '#cbd5e1' : '#334155'
+      },
+      grid: {
+        vertLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
+        horzLines: { color: darkMode ? '#1e293b' : '#f1f5f9' }
+      },
+      timeScale: { borderColor: darkMode ? '#334155' : '#cbd5e1' },
+      rightPriceScale: { borderColor: darkMode ? '#334155' : '#cbd5e1' }
+    });
+  }, [darkMode]);
 
   useEffect(() => {
     if (!candleSeriesRef.current) return;

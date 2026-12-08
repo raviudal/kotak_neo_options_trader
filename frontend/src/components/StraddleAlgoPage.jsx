@@ -676,6 +676,24 @@ export default function StraddleAlgoPage({
     };
   }, []);
 
+  // Sync Main Straddle Chart & P&L Trend Chart theme with darkMode
+  useEffect(() => {
+    const themeOpts = {
+      layout: {
+        background: { color: darkMode ? '#0f172a' : '#ffffff' },
+        textColor: darkMode ? '#cbd5e1' : '#334155'
+      },
+      grid: {
+        vertLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
+        horzLines: { color: darkMode ? '#1e293b' : '#f1f5f9' }
+      },
+      timeScale: { borderColor: darkMode ? '#334155' : '#cbd5e1' },
+      rightPriceScale: { borderColor: darkMode ? '#334155' : '#cbd5e1' }
+    };
+    if (chartInstanceRef.current) chartInstanceRef.current.applyOptions(themeOpts);
+    if (pnlChartInstanceRef.current) pnlChartInstanceRef.current.applyOptions(themeOpts);
+  }, [darkMode]);
+
   // Active trades list (from live algoState if matching current underlying, else chartData.trades)
   const displayedTrades = useMemo(() => {
     if (algoState && algoState.selected_underlying === underlying && Array.isArray(algoState.trades)) {
@@ -2503,6 +2521,7 @@ export default function StraddleAlgoPage({
             onSetSl={handleScalpSetSl}
             actionLoading={actionLoading}
             height={310}
+            darkMode={darkMode}
           />
           <OptionLegChartPanel
             title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
@@ -2518,6 +2537,7 @@ export default function StraddleAlgoPage({
             onSetSl={handleScalpSetSl}
             actionLoading={actionLoading}
             height={310}
+            darkMode={darkMode}
           />
         </div>
 
