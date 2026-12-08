@@ -13,7 +13,7 @@ import {
   ArrowLeft, RefreshCw, Calendar, Activity, Clock, Crosshair, Info,
   BarChart2, Eye, EyeOff, Play, Square, Zap, Hand, TrendingUp,
   TrendingDown, CheckCircle2, AlertTriangle, FileText, ListOrdered, LogOut,
-  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer, Lock, Sliders, Columns3
+  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer, Lock, Sliders, Columns3, Sun, Moon
 } from 'lucide-react';
 import { api } from '../services/api';
 import OptionLegChartPanel from './OptionLegChartPanel';
@@ -143,7 +143,9 @@ export default function StraddleAlgoPage({
   sensexData,
   wsConnected,
   straddleLive = null,
-  ltpCache = {}
+  ltpCache = {},
+  darkMode = false,
+  onToggleDarkMode
 }) {
   const [underlying, setUnderlying] = useState('NIFTY'); // 'NIFTY' | 'SENSEX'
   const [timeframe, setTimeframe] = useState(1);        // 1, 2, 3, 5, 10 (min)
@@ -1403,6 +1405,17 @@ export default function StraddleAlgoPage({
                     <Columns3 className="w-3 h-3" />
                     <span>Side-by-Side</span>
                   </button>
+                  {onToggleDarkMode && (
+                    <button
+                      type="button"
+                      onClick={onToggleDarkMode}
+                      title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded border bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      {darkMode ? <Sun className="w-3 h-3 text-amber-400" /> : <Moon className="w-3 h-3 text-slate-600" />}
+                      <span className="hidden md:inline">{darkMode ? 'Light' : 'Dark'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

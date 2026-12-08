@@ -41,6 +41,22 @@ export default function App() {
   const [ltpCache, setLtpCache] = useState({});
   const [straddleLive, setStraddleLive] = useState(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => {
+    try {
+      return localStorage.getItem('app_dark_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', darkMode);
+    }
+    try {
+      localStorage.setItem('app_dark_mode', darkMode ? 'true' : 'false');
+    } catch {}
+  }, [darkMode]);
   
   // Modals
   const [kotakModalOpen, setKotakModalOpen] = useState(false);
@@ -232,6 +248,8 @@ export default function App() {
           wsConnected={wsConnected}
           straddleLive={straddleLive}
           ltpCache={ltpCache}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
         />
       </>
     );
@@ -256,6 +274,8 @@ export default function App() {
         onOpenOrderBook={() => setOrderBookOpen(true)}
         onOpenServerInfo={() => setServerInfoOpen(true)}
         onLogout={handleLogout}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
       />
 
       {/* Stop Loss Breach Emergency Alert Banner */}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, Activity, Key, LogOut, Smartphone, CheckCircle2, AlertTriangle, RefreshCw, BookOpen, Server, BarChart2 } from 'lucide-react';
+import { ShieldCheck, Activity, Key, LogOut, Smartphone, CheckCircle2, AlertTriangle, RefreshCw, BookOpen, Server, BarChart2, Sun, Moon } from 'lucide-react';
 
 export default function Navbar({ 
   user, 
@@ -14,7 +14,9 @@ export default function Navbar({
   onOpen2FAModal, 
   onOpenOrderBook,
   onOpenServerInfo,
-  onLogout 
+  onLogout,
+  darkMode = false,
+  onToggleDarkMode
 }) {
   const isUp = niftyData?.change >= 0;
 
@@ -147,6 +149,17 @@ export default function Navbar({
             <Server className="w-3.5 h-3.5 text-slate-600" />
             <span className="hidden sm:inline">Server Info</span>
           </button>
+
+          {/* Dark Mode Toggle */}
+          {onToggleDarkMode && (
+            <button
+              onClick={onToggleDarkMode}
+              title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="p-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 shadow-sm transition-all cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+            </button>
+          )}
 
           {/* 2FA Authenticator Button */}
           <button 

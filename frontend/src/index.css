@@ -9,6 +9,74 @@
   --text: #0f172a;
 }
 
+html.dark {
+  color-scheme: dark;
+  --bg: #0b1120;
+  --card: #111827;
+  --border: #1f2937;
+  --text: #e2e8f0;
+}
+
+html.dark body {
+  background-color: #0b1120;
+  color: #e2e8f0;
+}
+
+html.dark .bg-white,
+html.dark .gum-card,
+html.dark .sensibull-card,
+html.dark .gum-card-sm {
+  background-color: #111827 !important;
+  border-color: #1f2937 !important;
+}
+
+html.dark .bg-\[\#f8fafc\] {
+  background-color: #0b1120 !important;
+}
+
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/60 {
+  background-color: #161f30 !important;
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/90 {
+  background-color: #1e293b !important;
+}
+
+html.dark .border-slate-200,
+html.dark .border-slate-200\/90,
+html.dark .border-slate-100,
+html.dark .border-slate-300 {
+  border-color: #273449 !important;
+}
+
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+
+html.dark .text-slate-700,
+html.dark .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+html.dark select,
+html.dark input {
+  color: #f1f5f9;
+}
+
+html.dark select option {
+  background-color: #111827;
+  color: #f1f5f9;
+}
+
 body {
   margin: 0;
   background-color: #f8fafc;
