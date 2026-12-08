@@ -113,6 +113,7 @@ export const api = {
   stopStraddle920: (payload) => apiRequest("/api/algo/straddle-920/stop", { method: "POST", body: JSON.stringify(payload) }),
   setStraddle920TradeMode: (payload) => apiRequest("/api/algo/straddle-920/trade-mode", { method: "POST", body: JSON.stringify(payload) }),
   getScalpState: (underlying = "NIFTY") => apiRequest(`/api/algo/scalp/state?underlying=${encodeURIComponent(underlying)}`),
+  getScalpHistory: (days = 30, underlying = "") => apiRequest(`/api/algo/scalp/history?days=${encodeURIComponent(days)}${underlying ? `&underlying=${encodeURIComponent(underlying)}` : ''}`),
   scalpBuy: (payload) => apiRequest("/api/algo/scalp/buy", { method: "POST", body: JSON.stringify(payload) }),
   scalpSell: (payload) => apiRequest("/api/algo/scalp/sell", { method: "POST", body: JSON.stringify(payload) }),
   scalpSetSl: (payload) => apiRequest("/api/algo/scalp/sl", { method: "POST", body: JSON.stringify(payload) }),

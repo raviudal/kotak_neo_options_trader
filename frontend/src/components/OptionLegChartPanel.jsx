@@ -43,6 +43,7 @@ export default function OptionLegChartPanel({
   const candleSeriesRef = useRef(null);
   const prevVwapRef = useRef(null);
   const currVwapRef = useRef(null);
+  const priceLinesRef = useRef([]);
   const [slInput, setSlInput] = useState('');
 
   useEffect(() => {
@@ -144,6 +145,45 @@ export default function OptionLegChartPanel({
     );
     chartRef.current?.timeScale().fitContent();
   }, [candles]);
+
+  // Render live Entry Price & Stop-Loss horizontal lines on the option chart
+  useEffect(() => {
+    const cs = candleSeriesRef.current;
+    if (!cs) return;
+    for (const pl of priceLinesRef.current) {
+      try {
+        cs.removePriceLine(pl);
+      } catch {}
+    }
+    priceLinesRef.current = [];
+
+    if (openPos && Number(openPos.avg_entry_price) > 0) {
+      try {
+        priceLinesRef.current.push(
+          cs.createPriceLine({
+            price: Number(openPos.avg_entry_price),
+            color: '#2563eb',
+            lineWidth: 1.5,
+            lineStyle: LineStyle.Solid,
+            axisLabelVisible: true,
+            title: `Entry ₹${Number(openPos.avg_entry_price).toFixed(1)}`
+          })
+        );
+        if (Number(openPos.sl_price) > 0) {
+          priceLinesRef.current.push(
+            cs.createPriceLine({
+              price: Number(openPos.sl_price),
+              color: '#e11d48',
+              lineWidth: 1.5,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `SL ₹${Number(openPos.sl_price).toFixed(1)}`
+            })
+          );
+        }
+      } catch {}
+    }
+  }, [openPos?.id, openPos?.avg_entry_price, openPos?.sl_price]);
 
   const isCe = optionType === 'CE';
   const unr = Number(openPos?.unrealized_pnl || 0);

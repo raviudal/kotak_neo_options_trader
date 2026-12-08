@@ -155,6 +155,8 @@ export default function StraddleAlgoPage({
   const [algoState, setAlgoState] = useState(null);
   const [algo920State, setAlgo920State] = useState(null);
   const [scalpState, setScalpState] = useState(null);
+  const [scalpTab, setScalpTab] = useState('TODAY'); // 'TODAY' | 'HISTORY'
+  const [scalpHistory, setScalpHistory] = useState(null);
   const [sideBySide, setSideBySide] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -1095,6 +1097,14 @@ export default function StraddleAlgoPage({
     }
   }, [showPastPnlModal, pastPnlDays, pastPnlUnd]);
 
+  useEffect(() => {
+    if (scalpTab === 'HISTORY') {
+      api.getScalpHistory(30, underlying)
+        .then((res) => { if (res?.status === 'success') setScalpHistory(res); })
+        .catch(() => {});
+    }
+  }, [scalpTab, underlying]);
+
   // Control Handlers
   const handleUpdateStrategyConfig = async (nextOffset, nextExpiry) => {
     if (isConfigLocked) {
@@ -1911,40 +1921,6 @@ export default function StraddleAlgoPage({
               <div ref={pnlChartContainerRef} className="w-full h-[220px]" />
             </div>
           </div>
-
-          {/* CE & PE Charts with VWAP + Scalping Controls */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <OptionLegChartPanel
-              title={`CE Chart (${chartData?.ce_strike || '--'} CE)`}
-              optionType="CE"
-              symbol={chartData?.ce_symbol}
-              liveLtp={liveCeLtp}
-              candles={chartData?.ce_candles || []}
-              openPos={scalpState?.ce_open || null}
-              tradeMode={tradeMode}
-              onBuy={handleScalpBuy}
-              onSell={handleScalpSell}
-              onExitAll={handleScalpExitAll}
-              onSetSl={handleScalpSetSl}
-              actionLoading={actionLoading}
-              height={260}
-            />
-            <OptionLegChartPanel
-              title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
-              optionType="PE"
-              symbol={chartData?.pe_symbol}
-              liveLtp={livePeLtp}
-              candles={chartData?.pe_candles || []}
-              openPos={scalpState?.pe_open || null}
-              tradeMode={tradeMode}
-              onBuy={handleScalpBuy}
-              onSell={handleScalpSell}
-              onExitAll={handleScalpExitAll}
-              onSetSl={handleScalpSetSl}
-              actionLoading={actionLoading}
-              height={260}
-            />
-          </div>
           </div>
 
           {/* RIGHT: STRADDLE ALGO TRADE & 1m ACTIVITY MANAGER (moves to TOP in Side-by-Side mode) */}
@@ -2496,6 +2472,199 @@ export default function StraddleAlgoPage({
             </div>
           </div>
 
+        </div>
+
+        {/* FULL-WIDTH CE & PE CHARTS WITH VWAP + ENTRY/SL LINES + SCALPING CONTROLS */}
+        <div className="w-full grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <OptionLegChartPanel
+            title={`CE Chart (${chartData?.ce_strike || '--'} CE)`}
+            optionType="CE"
+            symbol={chartData?.ce_symbol}
+            liveLtp={liveCeLtp}
+            candles={chartData?.ce_candles || []}
+            openPos={scalpState?.ce_open || null}
+            tradeMode={tradeMode}
+            onBuy={handleScalpBuy}
+            onSell={handleScalpSell}
+            onExitAll={handleScalpExitAll}
+            onSetSl={handleScalpSetSl}
+            actionLoading={actionLoading}
+            height={310}
+          />
+          <OptionLegChartPanel
+            title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
+            optionType="PE"
+            symbol={chartData?.pe_symbol}
+            liveLtp={livePeLtp}
+            candles={chartData?.pe_candles || []}
+            openPos={scalpState?.pe_open || null}
+            tradeMode={tradeMode}
+            onBuy={handleScalpBuy}
+            onSell={handleScalpSell}
+            onExitAll={handleScalpExitAll}
+            onSetSl={handleScalpSetSl}
+            actionLoading={actionLoading}
+            height={310}
+          />
+        </div>
+
+        {/* FULL-WIDTH SCALPING P&L SUMMARY & LEDGER (TODAY + HISTORICAL ANALYTICS) */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-sm font-black text-slate-900">
+                {underlying} CE / PE Scalping P&amp;L &amp; Ledger
+              </h2>
+              <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                <span className={`px-2 py-0.5 rounded-lg border font-black ${(scalpState?.pnl_summary?.total || 0) >= 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                  Today Net: {(scalpState?.pnl_summary?.total || 0) >= 0 ? '+' : ''}₹{Number(scalpState?.pnl_summary?.total || 0).toFixed(2)}
+                </span>
+                <span className="px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-700">
+                  Realized: <strong>₹{Number(scalpState?.pnl_summary?.realized || 0).toFixed(2)}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-700">
+                  Open MTM: <strong>₹{Number(scalpState?.pnl_summary?.unrealized || 0).toFixed(2)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setScalpTab('TODAY')}
+                className={`px-3 py-1 rounded-md cursor-pointer ${scalpTab === 'TODAY' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                Today&apos;s Ledger ({scalpState?.today_trades?.length || 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setScalpTab('HISTORY')}
+                className={`px-3 py-1 rounded-md cursor-pointer ${scalpTab === 'HISTORY' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                Historical Trades &amp; Analytics
+              </button>
+            </div>
+          </div>
+
+          {scalpTab === 'TODAY' ? (
+            (!scalpState?.today_trades || scalpState.today_trades.length === 0) ? (
+              <p className="text-xs text-slate-400 text-center py-4">No CE/PE scalp trades placed today yet.</p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-[11px] font-mono">
+                  <thead className="bg-slate-50 text-[10px] font-sans uppercase text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2">Contract</th>
+                      <th className="px-3 py-2">Mode</th>
+                      <th className="px-3 py-2 text-right">Lots (Qty)</th>
+                      <th className="px-3 py-2 text-right">Avg Entry</th>
+                      <th className="px-3 py-2 text-right">SL</th>
+                      <th className="px-3 py-2 text-right">Exit</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 text-right">P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {scalpState.today_trades.map((t) => {
+                      const p = t.status === 'OPEN' ? Number(t.unrealized_pnl || 0) : Number(t.realized_pnl || 0);
+                      return (
+                        <tr key={t.id} className="hover:bg-slate-50">
+                          <td className="px-3 py-1.5 font-bold text-slate-900">{t.trading_symbol}</td>
+                          <td className="px-3 py-1.5">{t.trade_mode}</td>
+                          <td className="px-3 py-1.5 text-right">{t.lots}L ({t.quantity})</td>
+                          <td className="px-3 py-1.5 text-right">₹{Number(t.avg_entry_price || 0).toFixed(2)}</td>
+                          <td className="px-3 py-1.5 text-right">{t.sl_price > 0 ? `₹${Number(t.sl_price).toFixed(1)}` : '--'}</td>
+                          <td className="px-3 py-1.5 text-right">{t.exit_price ? `₹${Number(t.exit_price).toFixed(2)}` : '--'}</td>
+                          <td className="px-3 py-1.5">
+                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${t.status === 'OPEN' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>
+                              {t.status}
+                            </span>
+                          </td>
+                          <td className={`px-3 py-1.5 text-right font-black ${p >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {p >= 0 ? '+' : ''}₹{p.toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : (
+            <div className="space-y-3">
+              {/* Historical Scalp Analytics KPIs */}
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">Total Scalp P&amp;L</span>
+                  <span className={`text-sm font-black font-mono ${(scalpHistory?.summary?.total_pnl || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {(scalpHistory?.summary?.total_pnl || 0) >= 0 ? '+' : ''}₹{Number(scalpHistory?.summary?.total_pnl || 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">Win Rate</span>
+                  <span className="text-sm font-black font-mono text-slate-900">
+                    {scalpHistory?.summary?.win_rate ?? 0}% ({scalpHistory?.summary?.wins || 0}W/{scalpHistory?.summary?.losses || 0}L)
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">CE / PE P&amp;L</span>
+                  <span className="text-xs font-black font-mono text-slate-800">
+                    ₹{Number(scalpHistory?.summary?.ce_pnl || 0).toFixed(0)} / ₹{Number(scalpHistory?.summary?.pe_pnl || 0).toFixed(0)}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 block">Avg Trade P&amp;L</span>
+                  <span className="text-sm font-black font-mono text-slate-900">₹{Number(scalpHistory?.summary?.avg_pnl || 0).toFixed(2)}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <span className="text-[10px] font-bold text-emerald-700 block">Best Trade</span>
+                  <span className="text-sm font-black font-mono text-emerald-800">+₹{Number(scalpHistory?.summary?.best_pnl || 0).toFixed(2)}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                  <span className="text-[10px] font-bold text-rose-700 block">Worst Trade</span>
+                  <span className="text-sm font-black font-mono text-rose-800">₹{Number(scalpHistory?.summary?.worst_pnl || 0).toFixed(2)}</span>
+                </div>
+              </div>
+
+              {(!scalpHistory?.trades || scalpHistory.trades.length === 0) ? (
+                <p className="text-xs text-slate-400 text-center py-4">No closed historical scalp trades in the last 30 days.</p>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left text-[11px] font-mono">
+                    <thead className="bg-slate-50 text-[10px] font-sans uppercase text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2">Entry</th>
+                        <th className="px-3 py-2">Exit</th>
+                        <th className="px-3 py-2">Contract</th>
+                        <th className="px-3 py-2">Mode</th>
+                        <th className="px-3 py-2 text-right">Avg Entry</th>
+                        <th className="px-3 py-2 text-right">Exit Px</th>
+                        <th className="px-3 py-2 text-right">Realized P&amp;L</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {scalpHistory.trades.map((t) => {
+                        const p = Number(t.realized_pnl || 0);
+                        return (
+                          <tr key={t.id} className="hover:bg-slate-50">
+                            <td className="px-3 py-1.5 text-slate-600">{t.entry_time_ist}</td>
+                            <td className="px-3 py-1.5 text-slate-600">{t.exit_time_ist}</td>
+                            <td className="px-3 py-1.5 font-bold text-slate-900">{t.trading_symbol}</td>
+                            <td className="px-3 py-1.5">{t.trade_mode}</td>
+                            <td className="px-3 py-1.5 text-right">₹{Number(t.avg_entry_price || 0).toFixed(2)}</td>
+                            <td className="px-3 py-1.5 text-right">₹{Number(t.exit_price || 0).toFixed(2)}</td>
+                            <td className={`px-3 py-1.5 text-right font-black ${p >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {p >= 0 ? '+' : ''}₹{p.toFixed(2)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
       </main>

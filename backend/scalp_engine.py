@@ -239,11 +239,73 @@ class ScalpService:
             "underlying": u,
             "ce_open": ce_open,
             "pe_open": pe_open,
+            "today_trades": rows,
             "pnl_summary": {
                 "realized": round(realized, 2),
                 "unrealized": round(unrealized, 2),
                 "total": round(realized + unrealized, 2)
             }
+        }
+
+    def get_history(self, days: int = 30, underlying: Optional[str] = None) -> Dict[str, Any]:
+        """Returns historical closed scalp trades and performance analytics."""
+        from datetime import timedelta
+        now_ist = datetime.now(IST)
+        u_filter = underlying.upper() if underlying and underlying.upper() in ("NIFTY", "SENSEX") else None
+        days_val = int(days) if days is not None else 30
+
+        clauses = ["status = 'CLOSED'"]
+        params = []
+        if u_filter:
+            clauses.append("underlying = ?")
+            params.append(u_filter)
+        if days_val > 0:
+            cutoff_ts = int((now_ist - timedelta(days=max(0, days_val - 1))).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+            clauses.append("entry_ts >= ?")
+            params.append(cutoff_ts)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}"
+        with get_db() as conn:
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT * FROM scalp_positions {where_sql} ORDER BY entry_ts DESC, id DESC LIMIT 300",
+                params
+            ).fetchall()]
+
+        total_pnl = ce_pnl = pe_pnl = 0.0
+        wins = losses = 0
+        best_pnl = worst_pnl = None
+        for r in rows:
+            p = round(float(r.get("realized_pnl") or 0.0), 2)
+            total_pnl += p
+            if r.get("option_type") == "PE":
+                pe_pnl += p
+            else:
+                ce_pnl += p
+            if p > 0:
+                wins += 1
+            elif p < 0:
+                losses += 1
+            best_pnl = p if best_pnl is None else max(best_pnl, p)
+            worst_pnl = p if worst_pnl is None else min(worst_pnl, p)
+            r["entry_time_ist"] = datetime.fromtimestamp(int(r.get("entry_ts") or 0), tz=IST).strftime("%d %b %H:%M")
+            r["exit_time_ist"] = datetime.fromtimestamp(int(r.get("exit_ts") or 0), tz=IST).strftime("%d %b %H:%M") if r.get("exit_ts") else "--"
+
+        cnt = len(rows)
+        return {
+            "status": "success",
+            "summary": {
+                "total_pnl": round(total_pnl, 2),
+                "ce_pnl": round(ce_pnl, 2),
+                "pe_pnl": round(pe_pnl, 2),
+                "total_trades": cnt,
+                "wins": wins,
+                "losses": losses,
+                "win_rate": round((wins / cnt) * 100.0, 1) if cnt > 0 else 0.0,
+                "avg_pnl": round(total_pnl / cnt, 2) if cnt > 0 else 0.0,
+                "best_pnl": round(best_pnl, 2) if best_pnl is not None else 0.0,
+                "worst_pnl": round(worst_pnl, 2) if worst_pnl is not None else 0.0,
+            },
+            "trades": rows
         }
 
 

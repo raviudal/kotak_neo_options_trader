@@ -901,6 +901,11 @@ def get_scalp_state(underlying: str = Query("NIFTY"), user: dict = Depends(get_c
     from backend.scalp_engine import scalp_service
     return scalp_service.get_state(underlying)
 
+@app.get("/api/algo/scalp/history")
+def get_scalp_history(days: int = Query(30), underlying: Optional[str] = Query(None), user: dict = Depends(get_current_user)):
+    from backend.scalp_engine import scalp_service
+    return scalp_service.get_history(days=days, underlying=underlying)
+
 @app.post("/api/algo/scalp/buy")
 def scalp_buy(req: ScalpActionRequest, user: dict = Depends(get_current_user)):
     from backend.scalp_engine import scalp_service
