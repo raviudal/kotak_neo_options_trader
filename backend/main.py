@@ -864,6 +864,67 @@ def get_straddle_past_performance(
     from backend.straddle_algo import straddle_algo_service
     return straddle_algo_service.get_past_performance(days=days, underlying=underlying)
 
+@app.get("/api/algo/straddle-920/state")
+def get_straddle_920_state(underlying: str = Query("NIFTY"), user: dict = Depends(get_current_user)):
+    from backend.straddle_920 import straddle_920_service
+    return straddle_920_service.get_state(underlying)
+
+@app.post("/api/algo/straddle-920/start")
+def start_straddle_920(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    from backend.straddle_920 import straddle_920_service
+    return straddle_920_service.start(req.underlying, req.lots or 1, req.trade_mode)
+
+@app.post("/api/algo/straddle-920/stop")
+def stop_straddle_920(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    from backend.straddle_920 import straddle_920_service
+    return straddle_920_service.stop(req.underlying)
+
+@app.post("/api/algo/straddle-920/trade-mode")
+def set_straddle_920_trade_mode(req: StraddleAlgoActionRequest, user: dict = Depends(get_current_user)):
+    from backend.straddle_920 import straddle_920_service
+    try:
+        return straddle_920_service.set_trade_mode(req.underlying, req.trade_mode or "PAPER")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+class ScalpActionRequest(BaseModel):
+    underlying: str = "NIFTY"
+    option_type: str = "CE"
+    lots: int = 1
+    sl_price: Optional[float] = 0.0
+    exit_all: bool = False
+    expiry_code: Optional[str] = None
+    strike_offset: Optional[int] = None
+
+@app.get("/api/algo/scalp/state")
+def get_scalp_state(underlying: str = Query("NIFTY"), user: dict = Depends(get_current_user)):
+    from backend.scalp_engine import scalp_service
+    return scalp_service.get_state(underlying)
+
+@app.post("/api/algo/scalp/buy")
+def scalp_buy(req: ScalpActionRequest, user: dict = Depends(get_current_user)):
+    from backend.scalp_engine import scalp_service
+    try:
+        return scalp_service.buy_leg(req.underlying, req.option_type, req.lots, req.sl_price or 0.0, req.expiry_code, req.strike_offset, user_id=user["id"])
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/algo/scalp/sell")
+def scalp_sell(req: ScalpActionRequest, user: dict = Depends(get_current_user)):
+    from backend.scalp_engine import scalp_service
+    try:
+        return scalp_service.sell_leg(req.underlying, req.option_type, req.lots, req.exit_all, user_id=user["id"])
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/algo/scalp/sl")
+def scalp_set_sl(req: ScalpActionRequest, user: dict = Depends(get_current_user)):
+    from backend.scalp_engine import scalp_service
+    try:
+        return scalp_service.set_sl(req.underlying, req.option_type, req.sl_price or 0.0)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 @app.get("/api/market/option-quote")
 def get_single_option_quote(
     underlying: str = Query("NIFTY"),

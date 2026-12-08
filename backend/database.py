@@ -296,6 +296,86 @@ def init_db():
         ON algo_order_audit_log (id DESC);
         """)
 
+        # 12. 9:20 ATM Straddle Algo Config & Trades (20% SL, 1x Re-Entry, 15:20 Exit)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_920_config (
+            underlying TEXT PRIMARY KEY,
+            is_running INTEGER DEFAULT 0,
+            trade_mode TEXT DEFAULT 'PAPER',
+            lots INTEGER DEFAULT 1,
+            position_status TEXT DEFAULT 'FLAT',
+            reentry_count INTEGER DEFAULT 0,
+            entry_price REAL DEFAULT 0,
+            sl_price REAL DEFAULT 0,
+            atm_strike REAL DEFAULT 0,
+            expiry_code TEXT DEFAULT '',
+            last_date TEXT DEFAULT '',
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        for sym in ("NIFTY", "SENSEX"):
+            cursor.execute("""
+                INSERT OR IGNORE INTO straddle_920_config (underlying, is_running, trade_mode, lots, position_status)
+                VALUES (?, 0, 'PAPER', 1, 'FLAT')
+            """, (sym,))
+
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_920_trades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            underlying TEXT NOT NULL,
+            expiry_code TEXT NOT NULL,
+            strike REAL NOT NULL,
+            ce_symbol TEXT NOT NULL,
+            pe_symbol TEXT NOT NULL,
+            side TEXT DEFAULT 'SELL',
+            trade_mode TEXT DEFAULT 'PAPER',
+            lots INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            entry_ts INTEGER NOT NULL,
+            entry_time_ist TEXT NOT NULL,
+            entry_ce_price REAL NOT NULL,
+            entry_pe_price REAL NOT NULL,
+            entry_straddle_price REAL NOT NULL,
+            sl_price REAL DEFAULT 0,
+            entry_reason TEXT,
+            exit_ts INTEGER,
+            exit_time_ist TEXT,
+            exit_ce_price REAL,
+            exit_pe_price REAL,
+            exit_straddle_price REAL,
+            exit_reason TEXT,
+            realized_pnl REAL DEFAULT 0,
+            status TEXT DEFAULT 'OPEN',
+            is_reentry INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
+        # 13. CE / PE Individual Scalping Positions (Buy / Add Qty / Partial Sell / Exit / SL)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS scalp_positions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            underlying TEXT NOT NULL,
+            option_type TEXT NOT NULL,
+            expiry_code TEXT NOT NULL,
+            strike REAL NOT NULL,
+            trading_symbol TEXT NOT NULL,
+            exchange_segment TEXT NOT NULL,
+            token TEXT NOT NULL,
+            trade_mode TEXT DEFAULT 'PAPER',
+            lots INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            avg_entry_price REAL NOT NULL,
+            sl_price REAL DEFAULT 0,
+            realized_pnl REAL DEFAULT 0,
+            status TEXT DEFAULT 'OPEN',
+            entry_ts INTEGER NOT NULL,
+            exit_ts INTEGER,
+            exit_price REAL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
         # Strategy and leg columns migrations
         for alter_sql in [
             "ALTER TABLE strategy_legs ADD COLUMN execution_status TEXT DEFAULT 'PENDING';",

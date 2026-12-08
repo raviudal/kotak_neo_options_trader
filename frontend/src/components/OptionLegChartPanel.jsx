@@ -1,0 +1,246 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  createChart,
+  CandlestickSeries,
+  LineSeries,
+  LineStyle,
+  CrosshairMode
+} from 'lightweight-charts';
+import { TrendingUp, TrendingDown, LogOut, ShieldAlert } from 'lucide-react';
+
+const formatIstTime = (unixSec, withDate = false) => {
+  if (!unixSec) return '';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      ...(withDate ? { day: '2-digit', month: 'short' } : {}),
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(new Date(unixSec * 1000));
+  } catch {
+    return String(unixSec);
+  }
+};
+
+export default function OptionLegChartPanel({
+  title,
+  optionType, // 'CE' | 'PE'
+  symbol,
+  liveLtp,
+  candles = [],
+  openPos = null,
+  tradeMode = 'PAPER',
+  onBuy,
+  onSell,
+  onExitAll,
+  onSetSl,
+  actionLoading = false,
+  height = 290
+}) {
+  const containerRef = useRef(null);
+  const chartRef = useRef(null);
+  const candleSeriesRef = useRef(null);
+  const prevVwapRef = useRef(null);
+  const currVwapRef = useRef(null);
+  const [slInput, setSlInput] = useState('');
+
+  useEffect(() => {
+    if (openPos?.sl_price > 0) {
+      setSlInput(String(openPos.sl_price));
+    } else if (!openPos) {
+      setSlInput('');
+    }
+  }, [openPos?.id, openPos?.sl_price]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const chart = createChart(el, {
+      width: el.clientWidth || 360,
+      height,
+      layout: {
+        background: { color: '#ffffff' },
+        textColor: '#334155',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontSize: 10
+      },
+      grid: {
+        vertLines: { color: '#f1f5f9' },
+        horzLines: { color: '#f1f5f9' }
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: '#94a3b8', width: 1, style: LineStyle.Dashed },
+        horzLine: { color: '#94a3b8', width: 1, style: LineStyle.Dashed }
+      },
+      localization: { timeFormatter: (t) => formatIstTime(t, true) },
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: false,
+        borderColor: '#cbd5e1',
+        tickMarkFormatter: (t) => formatIstTime(t, false)
+      },
+      rightPriceScale: { borderColor: '#cbd5e1' }
+    });
+
+    const cs = chart.addSeries(CandlestickSeries, {
+      upColor: '#10b981',
+      downColor: '#ef4444',
+      borderVisible: false,
+      wickUpColor: '#10b981',
+      wickDownColor: '#ef4444',
+      priceFormat: { type: 'price', precision: 2, minMove: 0.05 }
+    });
+    const pv = chart.addSeries(LineSeries, {
+      color: '#f59e0b',
+      lineWidth: 1.5,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false
+    });
+    const cv = chart.addSeries(LineSeries, {
+      color: '#7c3aed',
+      lineWidth: 2,
+      lineStyle: LineStyle.Solid,
+      priceLineVisible: false,
+      lastValueVisible: true
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = cs;
+    prevVwapRef.current = pv;
+    currVwapRef.current = cv;
+
+    const ro = new ResizeObserver((entries) => {
+      if (entries.length && chartRef.current && entries[0].contentRect.width > 0) {
+        chartRef.current.applyOptions({ width: entries[0].contentRect.width });
+      }
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, [height]);
+
+  useEffect(() => {
+    if (!candleSeriesRef.current) return;
+    if (!Array.isArray(candles) || candles.length === 0) {
+      candleSeriesRef.current.setData([]);
+      prevVwapRef.current?.setData([]);
+      currVwapRef.current?.setData([]);
+      return;
+    }
+    candleSeriesRef.current.setData(
+      candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }))
+    );
+    prevVwapRef.current?.setData(
+      candles.filter((c) => c.prev_day_vwap != null).map((c) => ({ time: c.time, value: c.prev_day_vwap }))
+    );
+    currVwapRef.current?.setData(
+      candles.filter((c) => c.curr_day_vwap != null).map((c) => ({ time: c.time, value: c.curr_day_vwap }))
+    );
+    chartRef.current?.timeScale().fitContent();
+  }, [candles]);
+
+  const isCe = optionType === 'CE';
+  const unr = Number(openPos?.unrealized_pnl || 0);
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-100 pb-2">
+        <div>
+          <div className="flex items-center gap-1.5">
+            <span className={`px-1.5 py-0.5 rounded text-[10px] font-black ${isCe ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+              {optionType}
+            </span>
+            <h3 className="text-xs font-black text-slate-900">{title}</h3>
+          </div>
+          <p className="text-[10px] font-mono text-slate-500 truncate">{symbol || '--'}</p>
+        </div>
+        <div className="text-right font-mono">
+          <div className="text-xs font-black text-slate-900">
+            ₹{liveLtp ? Number(liveLtp).toFixed(2) : '--'}
+          </div>
+          <div className="text-[9px] text-purple-700 font-bold">VWAP: (O+C)/2</div>
+        </div>
+      </div>
+
+      {/* Chart */}
+      <div ref={containerRef} className="w-full rounded-lg overflow-hidden border border-slate-100" style={{ height }} />
+
+      {/* Open Scalp Position Strip */}
+      {openPos && (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-[10px] font-mono">
+          <span>
+            LONG <strong>{openPos.lots}L</strong> ({openPos.quantity}) @ ₹{Number(openPos.avg_entry_price).toFixed(2)}
+            {openPos.sl_price > 0 ? ` • SL ₹${Number(openPos.sl_price).toFixed(1)}` : ''}
+          </span>
+          <span className={`font-black ${unr >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+            {unr >= 0 ? '+' : ''}₹{unr.toFixed(0)}
+          </span>
+        </div>
+      )}
+
+      {/* Scalping Controls (BUY +1L / SELL -1L / SL / EXIT ALL) */}
+      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+        <button
+          type="button"
+          disabled={actionLoading}
+          onClick={() => onBuy(optionType, Number(slInput) || 0)}
+          className="flex-1 min-w-[80px] py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+          title={`Buy +1 Lot (${tradeMode})${openPos ? ' — adds to existing Buy qty' : ''}`}
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span>{openPos ? 'BUY +1L' : 'BUY'}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={actionLoading || !openPos}
+          onClick={() => onSell(optionType)}
+          className="flex-1 min-w-[80px] py-1.5 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
+          title="Sell 1 Lot (exits one by one)"
+        >
+          <TrendingDown className="w-3.5 h-3.5" />
+          <span>SELL -1L</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={actionLoading || !openPos}
+          onClick={() => onExitAll(optionType)}
+          className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
+          title="Exit entire open scalp position"
+        >
+          <LogOut className="w-3 h-3" />
+          <span>EXIT</span>
+        </button>
+
+        <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1">
+          <ShieldAlert className="w-3 h-3 text-amber-600 shrink-0" />
+          <input
+            type="number"
+            step="0.5"
+            placeholder="SL ₹"
+            value={slInput}
+            onChange={(e) => setSlInput(e.target.value)}
+            className="w-14 bg-transparent text-[11px] font-mono font-bold text-slate-800 focus:outline-none"
+          />
+          {openPos && (
+            <button
+              type="button"
+              disabled={actionLoading}
+              onClick={() => onSetSl(optionType, Number(slInput) || 0)}
+              className="text-[10px] font-black text-blue-600 hover:text-blue-800 cursor-pointer"
+            >
+              Set
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

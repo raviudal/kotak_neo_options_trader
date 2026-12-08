@@ -1249,6 +1249,8 @@ class StraddleAlgoService:
         chart_trades = self._get_trades_for_dates(u, selected_dates)
         curr_bars_1m = [b for b in bars_1m if b.get("session") == "CURR"]
         pnl_history, pnl_stats = self._build_intraday_pnl_history(curr_bars_1m, chart_trades)
+        ce_candles = self._build_leg_candles_with_vwap(raw_bars, selected_dates, prev_day_date, tf_val, "ce")
+        pe_candles = self._build_leg_candles_with_vwap(raw_bars, selected_dates, prev_day_date, tf_val, "pe")
 
         return {
             "status": "success",
@@ -1293,8 +1295,88 @@ class StraddleAlgoService:
             "trades": chart_trades,
             "pnl_history": pnl_history,
             "pnl_stats": pnl_stats,
+            "ce_candles": ce_candles,
+            "pe_candles": pe_candles,
             "candles": enriched_candles
         }
+
+    def _build_leg_candles_with_vwap(
+        self,
+        raw_bars: List[Dict[str, Any]],
+        selected_dates: List[str],
+        prev_day_date: Optional[str],
+        tf_val: int,
+        prefix: str
+    ) -> List[Dict[str, Any]]:
+        """Builds resampled CE or PE OHLCV candles with Prev-Day and Current-Day VWAPs ((O+C)/2)."""
+        bars_1m: List[Dict[str, Any]] = []
+        for b in raw_bars:
+            if b["candle_date"] not in selected_dates:
+                continue
+            is_prev = (prev_day_date is not None and b["candle_date"] == prev_day_date)
+            bars_1m.append({
+                "ts": int(b["candle_ts"]),
+                "date": b["candle_date"],
+                "session": "PREV" if is_prev else "CURR",
+                "open": float(b.get(f"{prefix}_open") or 0.0),
+                "high": float(b.get(f"{prefix}_high") or 0.0),
+                "low": float(b.get(f"{prefix}_low") or 0.0),
+                "close": float(b.get(f"{prefix}_close") or 0.0),
+                "volume": max(1, int(b.get(f"{prefix}_vol") or 1)),
+            })
+        if tf_val == 1:
+            resampled = bars_1m
+        else:
+            buckets: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
+            order: List[Tuple[str, int]] = []
+            for bar in bars_1m:
+                dt_b = datetime.fromtimestamp(bar["ts"], tz=IST)
+                b_idx = max(0, ((dt_b.hour * 60 + dt_b.minute) - (9 * 60 + 15)) // tf_val)
+                bkey = (bar["date"], b_idx)
+                if bkey not in buckets:
+                    buckets[bkey] = []
+                    order.append(bkey)
+                buckets[bkey].append(bar)
+            resampled = [{
+                "ts": buckets[k][0]["ts"],
+                "date": buckets[k][0]["date"],
+                "session": buckets[k][0]["session"],
+                "open": buckets[k][0]["open"],
+                "high": round(max(x["high"] for x in buckets[k]), 2),
+                "low": round(min(x["low"] for x in buckets[k]), 2),
+                "close": buckets[k][-1]["close"],
+                "volume": sum(x["volume"] for x in buckets[k]),
+            } for k in order]
+
+        prev_pv = prev_v = curr_pv = curr_v = 0.0
+        has_prev = prev_day_date is not None
+        out: List[Dict[str, Any]] = []
+        for bar in resampled:
+            oc2 = (bar["open"] + bar["close"]) / 2.0
+            vol = max(1.0, float(bar["volume"]))
+            p_vwap = None
+            if has_prev:
+                prev_pv += oc2 * vol
+                prev_v += vol
+                p_vwap = round(prev_pv / prev_v, 2) if prev_v > 0 else round(oc2, 2)
+            c_vwap = None
+            if bar["session"] == "CURR":
+                curr_pv += oc2 * vol
+                curr_v += vol
+                c_vwap = round(curr_pv / curr_v, 2) if curr_v > 0 else round(oc2, 2)
+            out.append({
+                "time": bar["ts"],
+                "ist_time": datetime.fromtimestamp(bar["ts"], tz=IST).strftime("%d %b %H:%M"),
+                "session": bar["session"],
+                "open": bar["open"],
+                "high": bar["high"],
+                "low": bar["low"],
+                "close": bar["close"],
+                "volume": int(bar["volume"]),
+                "prev_day_vwap": p_vwap,
+                "curr_day_vwap": c_vwap,
+            })
+        return out
 
     # =========================================================================
     # INDEPENDENT AUTONOMOUS 1-MIN STRADDLE ALGO ENGINE (PAPER TRADING ONLY)
@@ -1778,6 +1860,13 @@ class StraddleAlgoService:
                 self.evaluate_algo_for_underlying(u)
             except Exception as e:
                 logger.warning(f"Algo evaluation error for {u}: {e}")
+        try:
+            from backend.straddle_920 import straddle_920_service
+            from backend.scalp_engine import scalp_service
+            straddle_920_service.evaluate_all()
+            scalp_service.check_sl_triggers()
+        except Exception as e:
+            logger.warning(f"9:20 / Scalp evaluation error: {e}")
 
     def evaluate_algo_for_underlying(self, underlying: str):
         """

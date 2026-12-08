@@ -13,9 +13,10 @@ import {
   ArrowLeft, RefreshCw, Calendar, Activity, Clock, Crosshair, Info,
   BarChart2, Eye, EyeOff, Play, Square, Zap, Hand, TrendingUp,
   TrendingDown, CheckCircle2, AlertTriangle, FileText, ListOrdered, LogOut,
-  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer, Lock, Sliders
+  Shield, BookOpen, Download, X, Volume2, VolumeX, Trophy, Timer, Lock, Sliders, Columns3
 } from 'lucide-react';
 import { api } from '../services/api';
+import OptionLegChartPanel from './OptionLegChartPanel';
 
 const TIMEFRAMES = [1, 2, 3, 5, 10];
 const STRIKE_OFFSETS_NIFTY = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
@@ -152,6 +153,9 @@ export default function StraddleAlgoPage({
 
   const [chartData, setChartData] = useState(null);
   const [algoState, setAlgoState] = useState(null);
+  const [algo920State, setAlgo920State] = useState(null);
+  const [scalpState, setScalpState] = useState(null);
+  const [sideBySide, setSideBySide] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -268,11 +272,15 @@ export default function StraddleAlgoPage({
     const effExp = overrideExp !== null ? overrideExp : selectedExpiry;
     const effOff = overrideOffset !== null ? overrideOffset : selectedOffset;
     try {
-      const [cRes, sRes] = await Promise.all([
+      const [cRes, sRes, s920Res, scpRes] = await Promise.all([
         api.getStraddleAlgoChart(underlying, timeframe, effExp, effOff),
-        api.getStraddleAlgoState(underlying)
+        api.getStraddleAlgoState(underlying),
+        api.getStraddle920State(underlying).catch(() => null),
+        api.getScalpState(underlying).catch(() => null)
       ]);
       if (reqSeq !== reqSeqRef.current) return;
+      if (s920Res && s920Res.status === 'success') setAlgo920State(s920Res);
+      if (scpRes && scpRes.status === 'success') setScalpState(scpRes);
       if (cRes && (cRes.status === 'success' || cRes.status === 'waiting') && Array.isArray(cRes.candles)) {
         setChartData(cRes);
         setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour12: true }));
@@ -1242,6 +1250,79 @@ export default function StraddleAlgoPage({
     }
   };
 
+  const handle920StartStop = async () => {
+    setActionLoading(true);
+    setError('');
+    const is920Run = Boolean(algo920State?.configs?.[underlying]?.is_running);
+    try {
+      const res = is920Run
+        ? await api.stopStraddle920({ underlying })
+        : await api.startStraddle920({ underlying, lots: lotsInput, trade_mode: tradeMode });
+      setAlgo920State(res);
+      setAlgoMessage(`9:20 Straddle Algo (${underlying}) ${is920Run ? 'stopped' : 'started'}.`);
+      setTimeout(() => setAlgoMessage(''), 4000);
+    } catch (e) {
+      setError(e.message || 'Failed to toggle 9:20 Straddle Algo.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleScalpBuy = async (optionType, slPrice = 0) => {
+    setActionLoading(true);
+    setError('');
+    try {
+      const res = await api.scalpBuy({
+        underlying, option_type: optionType, lots: 1, sl_price: slPrice,
+        expiry_code: selectedExpiry, strike_offset: selectedOffset
+      });
+      setScalpState(res);
+    } catch (e) {
+      setError(e.message || `Scalp BUY ${optionType} failed.`);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleScalpSell = async (optionType) => {
+    setActionLoading(true);
+    setError('');
+    try {
+      const res = await api.scalpSell({ underlying, option_type: optionType, lots: 1, exit_all: false });
+      setScalpState(res);
+    } catch (e) {
+      setError(e.message || `Scalp SELL ${optionType} failed.`);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleScalpExitAll = async (optionType) => {
+    setActionLoading(true);
+    setError('');
+    try {
+      const res = await api.scalpSell({ underlying, option_type: optionType, exit_all: true });
+      setScalpState(res);
+    } catch (e) {
+      setError(e.message || `Scalp EXIT ${optionType} failed.`);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleScalpSetSl = async (optionType, slPrice) => {
+    setActionLoading(true);
+    setError('');
+    try {
+      const res = await api.scalpSetSl({ underlying, option_type: optionType, sl_price: slPrice });
+      setScalpState(res);
+    } catch (e) {
+      setError(e.message || `Failed to set ${optionType} SL.`);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const liveIndexObj = underlying === 'SENSEX' ? sensexData : niftyData;
 
   return (
@@ -1298,6 +1379,19 @@ export default function StraddleAlgoPage({
                   >
                     <Trophy className="w-3 h-3 text-emerald-600" />
                     <span>Past P&amp;L</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSideBySide((v) => !v)}
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded border flex items-center gap-1 cursor-pointer ${
+                      sideBySide
+                        ? 'bg-indigo-600 text-white border-indigo-700'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                    }`}
+                    title="Toggle Side-by-Side 3-Chart View (Straddle + CE + PE) with Algo Info on Top"
+                  >
+                    <Columns3 className="w-3 h-3" />
+                    <span>Side-by-Side</span>
                   </button>
                   <button
                     type="button"
@@ -1438,7 +1532,7 @@ export default function StraddleAlgoPage({
       <main className="max-w-[1480px] mx-auto w-full px-4 py-4 space-y-4 flex-1">
         
         {/* Top Summary Metrics Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
           <div className="bg-white border border-slate-200 rounded-xl p-2.5 shadow-2xs">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
               9:15 Open ({underlying})
@@ -1507,15 +1601,47 @@ export default function StraddleAlgoPage({
 
           <div className={`border rounded-xl p-2.5 shadow-2xs ${combinedPnlSummary.total >= 0 ? 'bg-emerald-50/60 border-emerald-200' : 'bg-rose-50/60 border-rose-200'}`}>
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block">
-              Combined Day P&amp;L
+              VWAP Algo P&amp;L
             </span>
             <span className={`text-sm font-black font-mono ${combinedPnlSummary.total >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
               {combinedPnlSummary.total >= 0 ? '+' : ''}₹{combinedPnlSummary.total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
             <span className="text-[10px] text-slate-600 block font-mono truncate">
-              {underlying}: {currentPnlSummary.total >= 0 ? '+' : ''}₹{currentPnlSummary.total.toFixed(0)} • {combinedPnlSummary.trades_count} Trades
+              {underlying}: {currentPnlSummary.total >= 0 ? '+' : ''}₹{currentPnlSummary.total.toFixed(0)} • {combinedPnlSummary.trades_count}T
             </span>
           </div>
+
+          {/* 9:20 ATM Straddle Algo (20% SL, 1x Re-Entry, 3:20 Exit) P&L Card */}
+          {(() => {
+            const p920 = algo920State?.pnl_summary?.COMBINED || { total: 0, trades_count: 0 };
+            const u920Cfg = algo920State?.configs?.[underlying] || { is_running: 0, position_status: 'FLAT', reentry_count: 0 };
+            const is920Run = Boolean(u920Cfg.is_running);
+            return (
+              <div className={`border rounded-xl p-2.5 shadow-2xs ${p920.total >= 0 ? 'bg-indigo-50/60 border-indigo-200' : 'bg-rose-50/60 border-rose-200'}`}>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-800">
+                    9:20 Algo P&amp;L
+                  </span>
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={handle920StartStop}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-black cursor-pointer ${
+                      is920Run ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
+                    }`}
+                  >
+                    {is920Run ? 'STOP' : 'START'}
+                  </button>
+                </div>
+                <span className={`text-sm font-black font-mono ${p920.total >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {p920.total >= 0 ? '+' : ''}₹{Number(p920.total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+                <span className="text-[10px] text-indigo-700 block font-mono truncate">
+                  {u920Cfg.position_status} • Re:{u920Cfg.reentry_count || 0}/1 • 20%SL
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Alerts */}
@@ -1536,7 +1662,7 @@ export default function StraddleAlgoPage({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           
           {/* LEFT: Main Straddle Chart Card + Intraday P&L Trend Card */}
-          <div className="lg:col-span-8 space-y-4">
+          <div className={`${sideBySide ? 'lg:col-span-12' : 'lg:col-span-8'} space-y-4`}>
           <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
             
             {/* Chart Toolbar & Live Crosshair Legend */}
@@ -1785,10 +1911,44 @@ export default function StraddleAlgoPage({
               <div ref={pnlChartContainerRef} className="w-full h-[220px]" />
             </div>
           </div>
+
+          {/* CE & PE Charts with VWAP + Scalping Controls */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <OptionLegChartPanel
+              title={`CE Chart (${chartData?.ce_strike || '--'} CE)`}
+              optionType="CE"
+              symbol={chartData?.ce_symbol}
+              liveLtp={liveCeLtp}
+              candles={chartData?.ce_candles || []}
+              openPos={scalpState?.ce_open || null}
+              tradeMode={tradeMode}
+              onBuy={handleScalpBuy}
+              onSell={handleScalpSell}
+              onExitAll={handleScalpExitAll}
+              onSetSl={handleScalpSetSl}
+              actionLoading={actionLoading}
+              height={260}
+            />
+            <OptionLegChartPanel
+              title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
+              optionType="PE"
+              symbol={chartData?.pe_symbol}
+              liveLtp={livePeLtp}
+              candles={chartData?.pe_candles || []}
+              openPos={scalpState?.pe_open || null}
+              tradeMode={tradeMode}
+              onBuy={handleScalpBuy}
+              onSell={handleScalpSell}
+              onExitAll={handleScalpExitAll}
+              onSetSl={handleScalpSetSl}
+              actionLoading={actionLoading}
+              height={260}
+            />
+          </div>
           </div>
 
-          {/* RIGHT: STRADDLE ALGO TRADE & 1m ACTIVITY MANAGER (4 cols) */}
-          <div className="lg:col-span-4 space-y-3">
+          {/* RIGHT: STRADDLE ALGO TRADE & 1m ACTIVITY MANAGER (moves to TOP in Side-by-Side mode) */}
+          <div className={sideBySide ? 'lg:col-span-12 order-first grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-start' : 'lg:col-span-4 space-y-3'}>
             
             {/* 1. Independent Status Card (Shows NIFTY & SENSEX separately) */}
             <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm space-y-2.5">
