@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import OptionLegChartPanel from './OptionLegChartPanel';
+import TradingViewSplitOptionChart from './TradingViewSplitOptionChart';
 
 const TIMEFRAMES = [1, 2, 3, 5, 10];
 const STRIKE_OFFSETS_NIFTY = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
@@ -2636,48 +2637,66 @@ export default function StraddleAlgoPage({
 
         </div>
 
-        {/* FULL-WIDTH COMBINED CE & PE SPLIT CHART WITH VWAP + ENTRY/SL LINES + SCALPING CONTROLS */}
-        <div className="w-full bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm grid grid-cols-1 lg:grid-cols-2 gap-0 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-          <OptionLegChartPanel
-            title={`CE Chart (${chartData?.ce_strike || '--'} CE)`}
-            optionType="CE"
-            symbol={chartData?.ce_symbol}
-            liveLtp={liveCeLtp}
-            candles={chartData?.ce_candles || []}
-            openPos={scalpState?.ce_open || null}
-            tradeMode={tradeMode}
-            onBuy={handleScalpBuy}
-            onSell={handleScalpSell}
-            onExitAll={handleScalpExitAll}
-            onSetSl={handleScalpSetSl}
-            actionLoading={actionLoading}
-            height={480}
-            darkMode={darkMode}
+        {/* FULL-WIDTH UNIFIED CE & PE SPLIT TRADINGVIEW CHART + SCALPING CONTROLS */}
+        <div className="w-full bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-2 border-b border-slate-100">
+            <div className="flex items-center justify-between px-4 py-2 border-b lg:border-b-0 lg:border-r border-slate-100">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">CE</span>
+                <span className="text-xs font-black text-slate-900">{chartData?.ce_strike || '--'} CE</span>
+                <span className="text-[10px] font-mono text-slate-500">{chartData?.ce_symbol || ''}</span>
+              </div>
+              <span className="text-sm font-black font-mono text-slate-900">₹{Number(liveCeLtp || 0).toFixed(2)}</span>
+            </div>
+            <div className="flex items-center justify-between px-4 py-2">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-50 text-rose-700 border border-rose-200">PE</span>
+                <span className="text-xs font-black text-slate-900">{chartData?.pe_strike || '--'} PE</span>
+                <span className="text-[10px] font-mono text-slate-500">{chartData?.pe_symbol || ''}</span>
+              </div>
+              <span className="text-sm font-black font-mono text-slate-900">₹{Number(livePeLtp || 0).toFixed(2)}</span>
+            </div>
+          </div>
+
+          <TradingViewSplitOptionChart
+            ceSymbol={chartData?.ce_symbol}
+            peSymbol={chartData?.pe_symbol}
+            ceCandles={chartData?.ce_candles || []}
+            peCandles={chartData?.pe_candles || []}
+            liveCeLtp={liveCeLtp}
+            livePeLtp={livePeLtp}
             liveBar={wsObj?.live_bar || null}
             timeframe={timeframe}
-            straddleTrades={displayedTrades}
-            scalpTrades={scalpState?.today_trades || []}
-          />
-          <OptionLegChartPanel
-            title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
-            optionType="PE"
-            symbol={chartData?.pe_symbol}
-            liveLtp={livePeLtp}
-            candles={chartData?.pe_candles || []}
-            openPos={scalpState?.pe_open || null}
-            tradeMode={tradeMode}
-            onBuy={handleScalpBuy}
-            onSell={handleScalpSell}
-            onExitAll={handleScalpExitAll}
-            onSetSl={handleScalpSetSl}
-            actionLoading={actionLoading}
-            height={480}
             darkMode={darkMode}
-            liveBar={wsObj?.live_bar || null}
-            timeframe={timeframe}
-            straddleTrades={displayedTrades}
-            scalpTrades={scalpState?.today_trades || []}
+            height={480}
+            ceOpenPos={scalpState?.ce_open || null}
+            peOpenPos={scalpState?.pe_open || null}
           />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 border-t border-slate-100">
+            <div className="p-2.5 border-b lg:border-b-0 lg:border-r border-slate-100 flex items-center gap-2">
+              <button type="button" disabled={actionLoading} onClick={() => handleScalpBuy('CE')} className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer">
+                ↗ BUY {scalpState?.ce_open ? '+1L' : 'CE'}
+              </button>
+              <button type="button" disabled={actionLoading || !scalpState?.ce_open} onClick={() => handleScalpSell('CE')} className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black cursor-pointer">
+                ↘ SELL -1L
+              </button>
+              <button type="button" disabled={actionLoading || !scalpState?.ce_open} onClick={() => handleScalpExitAll('CE')} className="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-black cursor-pointer">
+                EXIT
+              </button>
+            </div>
+            <div className="p-2.5 flex items-center gap-2">
+              <button type="button" disabled={actionLoading} onClick={() => handleScalpBuy('PE')} className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer">
+                ↗ BUY {scalpState?.pe_open ? '+1L' : 'PE'}
+              </button>
+              <button type="button" disabled={actionLoading || !scalpState?.pe_open} onClick={() => handleScalpSell('PE')} className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black cursor-pointer">
+                ↘ SELL -1L
+              </button>
+              <button type="button" disabled={actionLoading || !scalpState?.pe_open} onClick={() => handleScalpExitAll('PE')} className="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-black cursor-pointer">
+                EXIT
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* FULL-WIDTH SCALPING P&L SUMMARY & LEDGER (TODAY + HISTORICAL ANALYTICS) */}
