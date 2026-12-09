@@ -869,7 +869,8 @@ export default function StraddleAlgoPage({
     straddle920LinesRef.current = [];
 
     const cfg920 = algo920State?.configs?.[underlying];
-    if (!cfg920 || isWaiting0916) return;
+    const waiting0916 = Boolean(chartData?.waiting_for_0916 || algoState?.waiting_for_0916);
+    if (!cfg920 || waiting0916) return;
     const slPx = Number(cfg920.sl_price || 0);
     const enPx = Number(cfg920.entry_price || 0);
     const isActive920 = cfg920.position_status === 'SHORT_OPEN' || cfg920.position_status === 'SL_HIT_WAIT_REENTRY';
@@ -901,7 +902,7 @@ export default function StraddleAlgoPage({
         );
       }
     } catch {}
-  }, [algo920State, underlying, isWaiting0916]);
+  }, [algo920State, underlying, chartData?.waiting_for_0916, algoState?.waiting_for_0916]);
 
   // 4c. Populate Intraday P&L Trend Chart (starting from 09:15 IST), Peak/Bottom lines & Entry/Exit markers
   useEffect(() => {
