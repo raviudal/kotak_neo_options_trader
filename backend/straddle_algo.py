@@ -113,6 +113,29 @@ class StraddleAlgoService:
                             AND t.status = 'OPEN'
                       )
                 """, (today_start_ts,))
+                # Close any stale OPEN scalp positions from previous days so the new day starts fresh
+                conn.execute("""
+                    UPDATE scalp_positions
+                    SET status = 'CLOSED',
+                        exit_ts = ?,
+                        exit_price = avg_entry_price
+                    WHERE status = 'OPEN' AND entry_ts < ?
+                """, (today_start_ts, today_start_ts))
+                # Close any stale OPEN 9:20 straddle trades from previous days & reset 9:20 config
+                conn.execute("""
+                    UPDATE straddle_920_trades
+                    SET status = 'CLOSED',
+                        exit_ts = ?,
+                        exit_time_ist = 'EOD Cleanup',
+                        exit_reason = 'Previous Session Cleanup'
+                    WHERE status = 'OPEN' AND entry_ts < ?
+                """, (today_start_ts, today_start_ts))
+                conn.execute("""
+                    UPDATE straddle_920_config
+                    SET position_status = 'FLAT', reentry_count = 0, entry_price = 0,
+                        sl_price = 0, atm_strike = 0, expiry_code = '', last_date = ?
+                    WHERE last_date != ?
+                """, (today_str, today_str))
                 conn.commit()
         except Exception as e:
             logger.warning(f"Nightly reset DB cleanup error: {e}")
