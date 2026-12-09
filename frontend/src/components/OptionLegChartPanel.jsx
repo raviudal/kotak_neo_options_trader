@@ -3,6 +3,7 @@ import {
   createChart,
   CandlestickSeries,
   LineSeries,
+  createSeriesMarkers,
   LineStyle,
   CrosshairMode
 } from 'lightweight-charts';
@@ -39,13 +40,16 @@ export default function OptionLegChartPanel({
   height = 290,
   darkMode = false,
   liveBar = null,
-  timeframe = 1
+  timeframe = 1,
+  straddleTrades = [],
+  scalpTrades = []
 }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
   const candleSeriesRef = useRef(null);
   const prevVwapRef = useRef(null);
   const currVwapRef = useRef(null);
+  const markersPluginRef = useRef(null);
   const priceLinesRef = useRef([]);
   const lastBucketRef = useRef(null);
   const shouldFitRef = useRef(true);
@@ -117,6 +121,7 @@ export default function OptionLegChartPanel({
     candleSeriesRef.current = cs;
     prevVwapRef.current = pv;
     currVwapRef.current = cv;
+    markersPluginRef.current = createSeriesMarkers(cs, []);
 
     const ro = new ResizeObserver((entries) => {
       if (entries.length && chartRef.current && entries[0].contentRect.width > 0) {
@@ -209,6 +214,85 @@ export default function OptionLegChartPanel({
       } catch {}
     }
   }, [liveBar, optionType, timeframe]);
+
+  // Render Entry & Exit arrows on CE / PE chart (from both Straddle Algo & Scalp trades)
+  useEffect(() => {
+    const mp = markersPluginRef.current;
+    if (!mp) return;
+    if (!Array.isArray(candles) || candles.length === 0) {
+      mp.setMarkers([]);
+      return;
+    }
+    const snapToCandle = (ts) => {
+      if (!ts) return null;
+      let match = null;
+      for (const c of candles) {
+        if (c.time <= ts) match = c.time;
+        else break;
+      }
+      return match;
+    };
+
+    const markers = [];
+    for (const t of straddleTrades || []) {
+      const enT = snapToCandle(t.entry_ts);
+      if (enT) {
+        const isSell = t.side === 'SELL';
+        const px = optionType === 'CE' ? t.entry_ce_price : t.entry_pe_price;
+        markers.push({
+          time: enT,
+          position: isSell ? 'aboveBar' : 'belowBar',
+          color: isSell ? '#e11d48' : '#10b981',
+          shape: isSell ? 'arrowDown' : 'arrowUp',
+          text: `${t.side} @ ₹${Number(px || 0).toFixed(1)}`
+        });
+      }
+      if (t.status === 'CLOSED' && t.exit_ts) {
+        const exT = snapToCandle(t.exit_ts);
+        if (exT) {
+          const isShort = t.side === 'SELL';
+          const px = optionType === 'CE' ? t.exit_ce_price : t.exit_pe_price;
+          markers.push({
+            time: exT,
+            position: isShort ? 'belowBar' : 'aboveBar',
+            color: '#6366f1',
+            shape: isShort ? 'arrowUp' : 'arrowDown',
+            text: `EXIT @ ₹${Number(px || 0).toFixed(1)}`
+          });
+        }
+      }
+    }
+
+    for (const s of scalpTrades || []) {
+      if (s.option_type !== optionType) continue;
+      const enT = snapToCandle(s.entry_ts);
+      if (enT) {
+        markers.push({
+          time: enT,
+          position: 'belowBar',
+          color: '#10b981',
+          shape: 'arrowUp',
+          text: `BUY @ ₹${Number(s.avg_entry_price || 0).toFixed(1)}`
+        });
+      }
+      if (s.status === 'CLOSED' && s.exit_ts) {
+        const exT = snapToCandle(s.exit_ts);
+        if (exT) {
+          const p = Number(s.realized_pnl || 0);
+          markers.push({
+            time: exT,
+            position: 'aboveBar',
+            color: '#2563eb',
+            shape: 'arrowDown',
+            text: `OUT @ ₹${Number(s.exit_price || 0).toFixed(1)} (${p >= 0 ? '+' : ''}₹${Math.round(p)})`
+          });
+        }
+      }
+    }
+
+    markers.sort((a, b) => a.time - b.time);
+    mp.setMarkers(markers);
+  }, [candles, straddleTrades, scalpTrades, optionType]);
 
   // Render live Entry Price & Stop-Loss horizontal lines on the option chart
   useEffect(() => {

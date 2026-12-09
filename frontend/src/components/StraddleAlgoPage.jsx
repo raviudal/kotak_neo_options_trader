@@ -2572,6 +2572,8 @@ export default function StraddleAlgoPage({
             darkMode={darkMode}
             liveBar={wsObj?.live_bar || null}
             timeframe={timeframe}
+            straddleTrades={displayedTrades}
+            scalpTrades={scalpState?.today_trades || []}
           />
           <OptionLegChartPanel
             title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
@@ -2590,6 +2592,8 @@ export default function StraddleAlgoPage({
             darkMode={darkMode}
             liveBar={wsObj?.live_bar || null}
             timeframe={timeframe}
+            straddleTrades={displayedTrades}
+            scalpTrades={scalpState?.today_trades || []}
           />
         </div>
 
