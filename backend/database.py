@@ -300,7 +300,7 @@ def init_db():
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS straddle_920_config (
             underlying TEXT PRIMARY KEY,
-            is_running INTEGER DEFAULT 0,
+            is_running INTEGER DEFAULT 1,
             trade_mode TEXT DEFAULT 'PAPER',
             lots INTEGER DEFAULT 1,
             position_status TEXT DEFAULT 'FLAT',
@@ -316,7 +316,7 @@ def init_db():
         for sym in ("NIFTY", "SENSEX"):
             cursor.execute("""
                 INSERT OR IGNORE INTO straddle_920_config (underlying, is_running, trade_mode, lots, position_status)
-                VALUES (?, 0, 'PAPER', 1, 'FLAT')
+                VALUES (?, 1, 'PAPER', 1, 'FLAT')
             """, (sym,))
 
         cursor.execute("""

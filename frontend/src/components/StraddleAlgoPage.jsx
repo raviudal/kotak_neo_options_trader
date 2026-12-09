@@ -222,6 +222,7 @@ export default function StraddleAlgoPage({
   const currVwapSeriesRef = useRef(null);
   const volumeSeriesRef = useRef(null);
   const markersPluginRef = useRef(null);
+  const straddle920LinesRef = useRef([]);
   const barLookupRef = useRef({});
   const shouldFitContentRef = useRef(true);
   const lastCandleBucketRef = useRef(null);
@@ -855,6 +856,52 @@ export default function StraddleAlgoPage({
     markers.sort((a, b) => a.time - b.time);
     markersPluginRef.current.setMarkers(markers);
   }, [chartData, displayedTrades, showTradeMarkers]);
+
+  // 4b-bis. Plot 9:20 Straddle Algo Entry & 20% Stop-Loss levels on Main Straddle Chart
+  useEffect(() => {
+    const cs = candleSeriesRef.current;
+    if (!cs) return;
+    for (const pl of straddle920LinesRef.current) {
+      try {
+        cs.removePriceLine(pl);
+      } catch {}
+    }
+    straddle920LinesRef.current = [];
+
+    const cfg920 = algo920State?.configs?.[underlying];
+    if (!cfg920 || isWaiting0916) return;
+    const slPx = Number(cfg920.sl_price || 0);
+    const enPx = Number(cfg920.entry_price || 0);
+    const isActive920 = cfg920.position_status === 'SHORT_OPEN' || cfg920.position_status === 'SL_HIT_WAIT_REENTRY';
+    if (!isActive920) return;
+
+    try {
+      if (enPx > 0) {
+        straddle920LinesRef.current.push(
+          cs.createPriceLine({
+            price: enPx,
+            color: '#6366f1',
+            lineWidth: 1.5,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `9:20 Entry ₹${enPx.toFixed(1)}`
+          })
+        );
+      }
+      if (slPx > 0 && cfg920.position_status === 'SHORT_OPEN') {
+        straddle920LinesRef.current.push(
+          cs.createPriceLine({
+            price: slPx,
+            color: '#e11d48',
+            lineWidth: 2,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `9:20 SL (20%) ₹${slPx.toFixed(1)}`
+          })
+        );
+      }
+    } catch {}
+  }, [algo920State, underlying, isWaiting0916]);
 
   // 4c. Populate Intraday P&L Trend Chart (starting from 09:15 IST), Peak/Bottom lines & Entry/Exit markers
   useEffect(() => {

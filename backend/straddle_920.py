@@ -31,7 +31,7 @@ class Straddle920Service:
             row = conn.execute("SELECT * FROM straddle_920_config WHERE underlying = ?", (u,)).fetchone()
             if not row:
                 conn.execute(
-                    "INSERT OR IGNORE INTO straddle_920_config (underlying, is_running, trade_mode, lots, position_status) VALUES (?, 0, 'PAPER', 1, 'FLAT')",
+                    "INSERT OR IGNORE INTO straddle_920_config (underlying, is_running, trade_mode, lots, position_status) VALUES (?, 1, 'PAPER', 1, 'FLAT')",
                     (u,)
                 )
                 conn.commit()
