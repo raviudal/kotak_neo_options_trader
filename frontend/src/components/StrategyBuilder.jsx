@@ -71,11 +71,12 @@ export default function StrategyBuilder({
   const [brokerMarginData, setBrokerMarginData] = useState(null);
 
   // Stop Loss & Execution: Choose between Nifty/SENSEX Index Spot SL and Strategy LTP Candle Close SL
-  const [slTargetType, setSlTargetType] = useState('STRATEGY_LTP'); // 'INDEX' | 'STRATEGY_LTP'
+  const [slTargetType, setSlTargetType] = useState('INDEX'); // 'INDEX' | 'STRATEGY_LTP'
   const [strategySLValue, setStrategySLValue] = useState('');
   const [isStratSLManuallyEdited, setIsStratSLManuallyEdited] = useState(false);
   const [slPercentage, setSlPercentage] = useState(5); // default 5%
   const [indexSL, setIndexSL] = useState(0);
+  const [isIndexSLManuallyEdited, setIsIndexSLManuallyEdited] = useState(false);
   const [slCondition, setSlCondition] = useState('LESS_THAN_OR_EQUAL');
   const [indexTarget, setIndexTarget] = useState('');
   const [orderType, setOrderType] = useState('MKT');
@@ -634,13 +635,36 @@ export default function StrategyBuilder({
 
   // Automatically prefill Strategy LTP Stop Loss by 5% (or selected percentage)
   useEffect(() => {
-    if (currentStrategyLTP !== 0 && !isStratSLManuallyEdited) {
+    if (slTargetType === 'STRATEGY_LTP' && currentStrategyLTP !== 0 && !isStratSLManuallyEdited) {
       const adverse = (Math.abs(currentStrategyLTP) * slPercentage) / 100;
       const autoSL = Math.round((currentStrategyLTP - adverse) * 100) / 100;
       setStrategySLValue(autoSL);
       setSlCondition('LESS_THAN_OR_EQUAL');
     }
-  }, [currentStrategyLTP, slPercentage, isStratSLManuallyEdited]);
+  }, [slTargetType, currentStrategyLTP, slPercentage, isStratSLManuallyEdited]);
+
+  // Reset manual Index SL flag when strategy or underlying changes
+  useEffect(() => {
+    setIsIndexSLManuallyEdited(false);
+  }, [strategyType, underlying]);
+
+  // Automatically prefill Nifty/SENSEX Spot SL by 60 points & set direction (Long vs Short)
+  useEffect(() => {
+    if (slTargetType !== 'INDEX' || !activeSpot || activeSpot <= 0 || isIndexSLManuallyEdited) return;
+    let netBias = 0;
+    if (legs && legs.length > 0) {
+      for (const leg of legs) {
+        const isBuy = leg.action === 'BUY' || leg.action === 'B';
+        const isCe = (leg.option_type || leg.type) === 'CE';
+        netBias += isCe ? (isBuy ? 1 : -1) : (isBuy ? -1 : 1);
+      }
+    } else if (String(strategyType || '').toUpperCase().includes('BEAR')) {
+      netBias = -1;
+    }
+    const isBearish = netBias < 0;
+    setSlCondition(isBearish ? 'GREATER_THAN_OR_EQUAL' : 'LESS_THAN_OR_EQUAL');
+    setIndexSL(Math.round(isBearish ? activeSpot + 60 : activeSpot - 60));
+  }, [slTargetType, activeSpot, legs, strategyType, isIndexSLManuallyEdited]);
 
   // Deploy Strategy
   const handleDeploy = async (e) => {
@@ -1525,7 +1549,10 @@ export default function StrategyBuilder({
                       type="number"
                       step="0.05"
                       value={indexSL}
-                      onChange={(e) => setIndexSL(e.target.value)}
+                      onChange={(e) => {
+                        setIsIndexSLManuallyEdited(true);
+                        setIndexSL(e.target.value);
+                      }}
                       required={slTargetType === 'INDEX'}
                       placeholder="e.g. 25050"
                       className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono font-bold text-rose-600 focus:outline-none focus:ring-1 focus:ring-rose-500"
