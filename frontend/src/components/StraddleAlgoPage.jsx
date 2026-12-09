@@ -2636,8 +2636,8 @@ export default function StraddleAlgoPage({
 
         </div>
 
-        {/* FULL-WIDTH CE & PE CHARTS WITH VWAP + ENTRY/SL LINES + SCALPING CONTROLS */}
-        <div className="w-full grid grid-cols-1 lg:grid-cols-2 gap-0">
+        {/* FULL-WIDTH COMBINED CE & PE SPLIT CHART WITH VWAP + ENTRY/SL LINES + SCALPING CONTROLS */}
+        <div className="w-full bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm grid grid-cols-1 lg:grid-cols-2 gap-0 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
           <OptionLegChartPanel
             title={`CE Chart (${chartData?.ce_strike || '--'} CE)`}
             optionType="CE"
@@ -2651,7 +2651,7 @@ export default function StraddleAlgoPage({
             onExitAll={handleScalpExitAll}
             onSetSl={handleScalpSetSl}
             actionLoading={actionLoading}
-            height={310}
+            height={480}
             darkMode={darkMode}
             liveBar={wsObj?.live_bar || null}
             timeframe={timeframe}
@@ -2671,7 +2671,7 @@ export default function StraddleAlgoPage({
             onExitAll={handleScalpExitAll}
             onSetSl={handleScalpSetSl}
             actionLoading={actionLoading}
-            height={310}
+            height={480}
             darkMode={darkMode}
             liveBar={wsObj?.live_bar || null}
             timeframe={timeframe}

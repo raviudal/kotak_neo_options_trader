@@ -172,7 +172,7 @@ export default function TradingViewOptionChart({
     widget.onChartReady(() => {
       try {
         const chart = widget.activeChart();
-        chart.createStudy('VWAP', false, false);
+        chart.createStudy('VWAP', false, false).catch?.(() => {});
         if (openPos && Number(openPos.entry_price) > 0) {
           entryLineRef.current = chart.createOrderLine()
             .setPrice(Number(openPos.entry_price))
