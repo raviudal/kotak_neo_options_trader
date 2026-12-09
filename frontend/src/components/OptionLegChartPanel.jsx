@@ -234,35 +234,6 @@ export default function OptionLegChartPanel({
     };
 
     const markers = [];
-    for (const t of straddleTrades || []) {
-      const enT = snapToCandle(t.entry_ts);
-      if (enT) {
-        const isSell = t.side === 'SELL';
-        const px = optionType === 'CE' ? t.entry_ce_price : t.entry_pe_price;
-        markers.push({
-          time: enT,
-          position: isSell ? 'aboveBar' : 'belowBar',
-          color: isSell ? '#e11d48' : '#10b981',
-          shape: isSell ? 'arrowDown' : 'arrowUp',
-          text: `${t.side} @ ₹${Number(px || 0).toFixed(1)}`
-        });
-      }
-      if (t.status === 'CLOSED' && t.exit_ts) {
-        const exT = snapToCandle(t.exit_ts);
-        if (exT) {
-          const isShort = t.side === 'SELL';
-          const px = optionType === 'CE' ? t.exit_ce_price : t.exit_pe_price;
-          markers.push({
-            time: exT,
-            position: isShort ? 'belowBar' : 'aboveBar',
-            color: '#6366f1',
-            shape: isShort ? 'arrowUp' : 'arrowDown',
-            text: `EXIT @ ₹${Number(px || 0).toFixed(1)}`
-          });
-        }
-      }
-    }
-
     for (const s of scalpTrades || []) {
       if (s.option_type !== optionType) continue;
       const enT = snapToCandle(s.entry_ts);
