@@ -651,17 +651,23 @@ export default function StrategyBuilder({
   // Automatically prefill Nifty/SENSEX Spot SL by 60 points & set direction (Long vs Short)
   useEffect(() => {
     if (slTargetType !== 'INDEX' || !activeSpot || activeSpot <= 0 || isIndexSLManuallyEdited) return;
-    let netBias = 0;
-    if (legs && legs.length > 0) {
+    const stUpper = String(strategyType || '').toUpperCase();
+    let isBearish = stUpper.includes('BEAR') || stUpper.includes('SHORT_CALL') || stUpper.includes('LONG_PUT');
+    const isBullishExplicit = stUpper.includes('BULL') || stUpper.includes('LONG_CALL') || stUpper.includes('SHORT_PUT');
+
+    if (!isBearish && !isBullishExplicit && legs && legs.length > 0) {
+      let netBias = 0;
+      let strikeBias = 0;
       for (const leg of legs) {
         const isBuy = leg.action === 'BUY' || leg.action === 'B';
         const isCe = (leg.option_type || leg.type) === 'CE';
-        netBias += isCe ? (isBuy ? 1 : -1) : (isBuy ? -1 : 1);
+        const sign = isCe ? (isBuy ? 1 : -1) : (isBuy ? -1 : 1);
+        netBias += sign;
+        strikeBias += sign * parseFloat(leg.strike || 0);
       }
-    } else if (String(strategyType || '').toUpperCase().includes('BEAR')) {
-      netBias = -1;
+      isBearish = netBias !== 0 ? netBias < 0 : strikeBias > 0;
     }
-    const isBearish = netBias < 0;
+
     setSlCondition(isBearish ? 'GREATER_THAN_OR_EQUAL' : 'LESS_THAN_OR_EQUAL');
     setIndexSL(Math.round(isBearish ? activeSpot + 60 : activeSpot - 60));
   }, [slTargetType, activeSpot, legs, strategyType, isIndexSLManuallyEdited]);
