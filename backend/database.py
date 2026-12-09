@@ -351,6 +351,25 @@ def init_db():
         );
         """)
 
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS straddle_920_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            underlying TEXT NOT NULL,
+            event_ts INTEGER NOT NULL,
+            event_time_ist TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            strike REAL NOT NULL,
+            straddle_price REAL NOT NULL,
+            sl_price REAL DEFAULT 0,
+            position_before TEXT NOT NULL,
+            position_after TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            trade_mode TEXT DEFAULT 'PAPER',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
         # 13. CE / PE Individual Scalping Positions (Buy / Add Qty / Partial Sell / Exit / SL)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS scalp_positions (

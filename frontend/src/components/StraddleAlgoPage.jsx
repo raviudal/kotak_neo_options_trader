@@ -851,11 +851,38 @@ export default function StraddleAlgoPage({
           }
         }
       }
+
+      // 9:20 Straddle Algo Entry & Exit arrows on the same Straddle Chart
+      for (const t920 of algo920State?.trades || []) {
+        const enB = snapToCandleTime(t920.entry_ts);
+        if (enB) {
+          markers.push({
+            time: enB,
+            position: 'aboveBar',
+            color: '#6366f1',
+            shape: 'arrowDown',
+            text: `9:20${t920.is_reentry ? ' RE' : ''} SELL @ ₹${Number(t920.entry_straddle_price).toFixed(1)}`
+          });
+        }
+        if (t920.status === 'CLOSED' && t920.exit_ts) {
+          const exB = snapToCandleTime(t920.exit_ts);
+          if (exB) {
+            const p920 = Number(t920.realized_pnl || 0);
+            markers.push({
+              time: exB,
+              position: 'belowBar',
+              color: '#0ea5e9',
+              shape: 'arrowUp',
+              text: `9:20 EXIT @ ₹${Number(t920.exit_straddle_price).toFixed(1)} (${p920 >= 0 ? '+' : ''}₹${Math.round(p920)})`
+            });
+          }
+        }
+      }
     }
 
     markers.sort((a, b) => a.time - b.time);
     markersPluginRef.current.setMarkers(markers);
-  }, [chartData, displayedTrades, showTradeMarkers]);
+  }, [chartData, displayedTrades, algo920State, showTradeMarkers]);
 
   // 4b-bis. Plot 9:20 Straddle Algo Entry & 20% Stop-Loss levels on Main Straddle Chart
   useEffect(() => {
@@ -2292,7 +2319,17 @@ export default function StraddleAlgoPage({
                     }`}
                   >
                     <Shield className="w-3 h-3 text-blue-600" />
-                    <span>SEBI Audit ({auditLogs.length})</span>
+                    <span>SEBI ({auditLogs.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('ALGO920')}
+                    className={`flex-1 py-1 px-1.5 rounded-md flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                      rightTab === 'ALGO920' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Clock className="w-3 h-3 text-indigo-600" />
+                    <span>9:20 ({(algo920State?.logs || []).length})</span>
                   </button>
                 </div>
               </div>
@@ -2547,6 +2584,33 @@ export default function StraddleAlgoPage({
                 </div>
                 );
               })()}
+
+              {/* Tab 4: 9:20 Straddle Algo Audit Logs & Trades */}
+              {rightTab === 'ALGO920' && (
+                <div className="space-y-1.5 max-h-[430px] overflow-y-auto pr-0.5">
+                  {(!algo920State?.logs || algo920State.logs.length === 0) ? (
+                    <div className="py-8 text-center text-xs text-slate-400 font-medium">
+                      No 9:20 Algo events logged yet for {underlying}.
+                    </div>
+                  ) : (
+                    algo920State.logs.map((l) => (
+                      <div key={l.id} className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-[10px] space-y-0.5">
+                        <div className="flex items-center justify-between gap-1 font-mono">
+                          <span className="font-bold text-slate-800">{l.event_time_ist}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-black text-[9px]">
+                            {l.decision}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between font-mono text-[9.5px] text-slate-600">
+                          <span>ATM {l.strike} • Strad ₹{Number(l.straddle_price).toFixed(2)}</span>
+                          <span>SL ₹{Number(l.sl_price).toFixed(2)}</span>
+                        </div>
+                        <p className="text-[10px] text-slate-700 leading-snug">{l.reason}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
 
             </div>
           </div>

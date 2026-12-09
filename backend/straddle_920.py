@@ -46,6 +46,36 @@ class Straddle920Service:
             ).fetchone()
             return dict(row) if row else None
 
+    def _insert_log(
+        self,
+        u: str,
+        now_ist: datetime,
+        strike: float,
+        straddle_px: float,
+        sl_px: float,
+        pos_before: str,
+        pos_after: str,
+        decision: str,
+        reason: str,
+        trade_mode: str = "PAPER"
+    ):
+        try:
+            with get_db() as conn:
+                conn.execute("""
+                    INSERT INTO straddle_920_logs (
+                        underlying, event_ts, event_time_ist, event_date, strike,
+                        straddle_price, sl_price, position_before, position_after,
+                        decision, reason, trade_mode
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    u.upper(), int(now_ist.timestamp()), now_ist.strftime("%d %b %H:%M:%S"),
+                    now_ist.strftime("%Y-%m-%d"), float(strike), round(straddle_px, 2),
+                    round(sl_px, 2), pos_before, pos_after, decision, reason, trade_mode
+                ))
+                conn.commit()
+        except Exception as e:
+            logger.warning(f"Failed to insert straddle_920_log: {e}")
+
     def _reset_day_if_needed(self, u: str, today_str: str):
         cfg = self._get_config(u)
         if cfg.get("last_date") == today_str:
@@ -188,6 +218,7 @@ class Straddle920Service:
                     WHERE underlying = ?
                 """, (entry_px, sl_px, atm_strike, exp_code, today_str, u))
                 conn.commit()
+            self._insert_log(u, now_ist, atm_strike, entry_px, sl_px, "FLAT", "SHORT_OPEN", "920_ENTRY", reason, t_mode)
             return
 
         if pos_status == "SHORT_OPEN" and open_tr:
@@ -260,6 +291,7 @@ class Straddle920Service:
                         WHERE underlying = ?
                     """, (sl_px, u))
                     conn.commit()
+                self._insert_log(u, now_ist, atm_strike, re_px, sl_px, "SL_HIT_WAIT_REENTRY", "SHORT_OPEN", "920_REENTRY", reason, t_mode)
 
     def _close_trade(self, u: str, open_tr: Dict[str, Any], now_ist: datetime, reason_prefix: str, next_status: str = "DONE_FOR_DAY", ce_ltp: float = 0.0, pe_ltp: float = 0.0):
         from backend.instrument_master import InstrumentMaster
@@ -297,6 +329,8 @@ class Straddle920Service:
             """, (now_ts, now_str, ce_ex, pe_ex, exit_px, f"{reason_prefix} | P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}", pnl, open_tr["id"]))
             conn.execute("UPDATE straddle_920_config SET position_status = ?, updated_at = CURRENT_TIMESTAMP WHERE underlying = ?", (next_status, u))
             conn.commit()
+        dec = "920_SL_HIT" if "SL Hit" in reason_prefix else "920_EOD_EXIT"
+        self._insert_log(u, now_ist, float(open_tr["strike"]), exit_px, float(open_tr.get("sl_price") or 0), "SHORT_OPEN", next_status, dec, f"{reason_prefix} | P&L: {'+' if pnl >= 0 else ''}₹{pnl:.2f}", t_mode)
 
     def get_state(self, underlying: str = "NIFTY") -> Dict[str, Any]:
         u = underlying.upper() if underlying.upper() in ("NIFTY", "SENSEX") else "NIFTY"
@@ -311,6 +345,10 @@ class Straddle920Service:
             rows = [dict(r) for r in conn.execute(
                 "SELECT * FROM straddle_920_trades WHERE entry_ts >= ? OR status = 'OPEN' ORDER BY id DESC LIMIT 50",
                 (day_start_ts,)
+            ).fetchall()]
+            logs = [dict(r) for r in conn.execute(
+                "SELECT * FROM straddle_920_logs WHERE underlying = ? ORDER BY id DESC LIMIT 100",
+                (u,)
             ).fetchall()]
 
         summary = {
@@ -344,7 +382,8 @@ class Straddle920Service:
             "configs": configs,
             "pnl_summary": summary,
             "trades": [r for r in rows if r["underlying"].upper() == u],
-            "all_trades": rows
+            "all_trades": rows,
+            "logs": logs
         }
 
 
