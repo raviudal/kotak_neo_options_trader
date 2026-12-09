@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import TradingViewOptionChart from './TradingViewOptionChart';
 import {
   createChart,
   CandlestickSeries,
@@ -328,7 +329,21 @@ export default function OptionLegChartPanel({
       </div>
 
       {/* Chart */}
-      <div ref={containerRef} className="w-full rounded-lg overflow-hidden border border-slate-100" style={{ height }} />
+      {typeof window !== 'undefined' && window.TradingView?.widget ? (
+        <TradingViewOptionChart
+          symbol={symbol}
+          candles={candles}
+          liveLtp={liveLtp}
+          liveBar={liveBar}
+          optionType={optionType}
+          timeframe={timeframe}
+          darkMode={darkMode}
+          height={height}
+          openPos={openPos}
+        />
+      ) : (
+        <div ref={containerRef} className="w-full rounded-lg overflow-hidden border border-slate-100" style={{ height }} />
+      )}
 
       {/* Open Scalp Position Strip */}
       {openPos && (

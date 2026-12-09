@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "TT v29.5.0 (internal id d4304b56f4484593d3049db5abb2c22dadf6ea92 @ 2025-08-05T15:29:37.116Z)",
+  "type": "module",
+  "main": "charting_library.cjs.js",
+  "module": "charting_library.esm.js",
+  "types": "charting_library.d.ts"
+}

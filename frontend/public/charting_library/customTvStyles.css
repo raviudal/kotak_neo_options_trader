@@ -1,0 +1,1692 @@
+/* Custom css injected to library. Styling changes in trading view can be updatef here. Eg: Header color */
+:root {
+  --quickTradeThunderOff: url(https://assets.fyers.in/images/quickTrade/thunderOff.svg);
+  --icon-stroke-color: #131722;
+}
+html.theme-dark img.header-icon {
+  filter: invert(100%) grayscale(100%) brightness(50%);
+}
+
+/* .oi-open-chart-icon {
+  filter: none !important;
+} */
+
+.ka-cell,
+.ka-thead-cell {
+  border-right: 1px solid #f0f3fa !important;
+  border-bottom: 1px solid #f0f3fa !important;
+}
+
+html.theme-dark .ka-thead-cell,
+html.theme-dark .ka-cell {
+  border-right: 1px solid #2a2e39 !important;
+  border-bottom: 1px solid #2a2e39 !important;
+}
+
+.topbar-item {
+  display: flex;
+  align-items: center;
+}
+
+/*
+  This piece of code helps in enabling the text content in topbar item content.
+  As per current requirement we are disabling this .
+*/
+/* .topbar-item .topbar-item-label {
+  margin-left: 3px;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.125rem;
+} */
+
+.custom-topbar-item-container {
+  padding: 0 !important;
+}
+
+.custom-topbar-item {
+  padding: 0px 4px;
+  margin: 0 2px;
+  border-radius: 4px;
+}
+
+.custom-topbar-item.custom-topbar-item-large {
+  padding: 0 8px;
+}
+
+.topbar-img-container {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 24px;
+  height: 28px;
+}
+
+.fyers-topbar-corner-badge {
+  position: absolute;
+  top: -2px;
+  right: -6px;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+
+.smart-script-item .fyers-topbar-corner-badge {
+  top: -2px;
+  right: -1px;
+}
+.beta-all-item .topbar-img-container {
+  height: 26px;
+}
+.mtf-all-item .topbar-img-container {
+  height: 26px;
+}
+/* .fiaBox .topbar-img-container{
+  height : 26px;
+} */
+
+.switch-to-latest .topbar-img-container {
+  width: 69px;
+}
+
+.switch-to-legacy .topbar-img-container {
+  width: 25px;
+  cursor: default !important;
+}
+
+.switch-to-legacy .topbar-img-container div {
+  display: flex;
+  width: 59px;
+  justify-content: space-between;
+  padding: 0px !important;
+  cursor: default !important;
+}
+.layout__area--bottom {
+  z-index: 1 !important;
+}
+
+.topmost-bar-replay-item:hover {
+  background-color: #f2f2f2;
+}
+.fy-fyers-indicators-heading,
+.fy-other-indicators-heading {
+  color: #707070;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.4px;
+  line-height: 16px;
+  margin: 0;
+  text-transform: uppercase;
+  white-space: nowrap;
+  padding: 4px 62px 8px 32px;
+}
+
+.fy-fyers-indicators-heading {
+  padding: 14px 62px 8px 32px;
+}
+.fy-indicators-section-separator {
+  border-bottom: 1px solid #ebebeb;
+}
+
+html.theme-dark .fy-indicators-section-separator {
+  border-bottom: 1px solid #4a4a4a !important;
+}
+
+.topmost-saved-charts-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-reset-chart-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-change-theme-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-user-settings-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-popout-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-basket-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-privacy-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-topbar-tools-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-fiaBox {
+  margin-left: 10px;
+  min-width: 52px !important;
+}
+html.theme-dark .topmost-fiaBox .custom-topbar-item-container .fiaBox img {
+  content: url("https://assets.fyers.in/fy_ui/fia-icon-dark.svg");
+}
+.topmost-authorize-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-exit-all-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-visit-discover-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-visit-instaoptions:hover {
+  background-color: #f2f2f2;
+}
+.topmost-scalper-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-add-funds-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-report-bug-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-active-option-chain-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-active-smartOrderbook-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-my-account-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-referral-gift-item:hover {
+  background-color: #f2f2f2;
+}
+.topmost-orderflow-item:hover,
+.topmost-smart-script-item:hover,
+.topmost-liquidity-lens-item:hover {
+  background-color: #f2f2f2;
+}
+
+.topmost-visit-instaoptions .topbar-img-container img,
+.visit-discover-item .topbar-img-container img {
+  height: 18px;
+}
+
+.btn-pos-conv {
+  border-color: transparent;
+  cursor: pointer;
+  height: 25px;
+  width: 20px;
+  background: url("https://assets.fyers.in/trade_web/icons/light-edit.svg")
+    no-repeat transparent;
+}
+html.theme-dark .btn-pos-conv {
+  background: url("https://assets.fyers.in/trade_web/icons/dark-edit.svg")
+    no-repeat transparent;
+}
+.btn-gtt-close {
+  border-color: transparent;
+  cursor: pointer;
+  height: 25px;
+  width: 20px;
+  background: url("https://assets.fyers.in/global-components/trade-icons/basket/bw-close-icon.svg")
+    no-repeat transparent;
+}
+html.theme-dark .btn-gtt-close {
+  background: url("https://assets.fyers.in/global-components/trade-icons/basket/bw-close-icon-dark.svg")
+    no-repeat transparent;
+  opacity: 0.65;
+}
+.gtt-order-button-empty-container {
+  display: flex;
+  min-width: 48px;
+  justify-content: center;
+}
+html.theme-dark .topmost-bar-replay-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-saved-charts-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-reset-chart-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-change-theme-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-user-settings-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-popout-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-basket-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-authorize-item:hover {
+  background-color: #303030;
+}
+/* html.theme-dark .topmost-fiaBox:hover {
+  background-color: #303030;
+} */
+html.theme-dark .topmost-exit-all-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-add-funds-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-report-bug-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-active-option-chain-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-visit-discover-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-visit-instaoptions:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-scalper-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-active-smartOrderbook-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-privacy-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-topbar-tools-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-referral-gift-item:hover {
+  background-color: #303030;
+}
+html.theme-dark .topmost-orderflow-item:hover,
+html.theme-dark .topmost-smart-script-item:hover,
+html.theme-dark .topmost-liquidity-lens-item:hover {
+  background-color: #303030;
+}
+
+html.theme-dark .custom-topbar-item-container .product-menu-item img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/menuIconDark.svg");
+}
+
+html.theme-dark
+  .topmost-saved-charts-item:hover
+  .custom-topbar-item-container
+  .saved-charts-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Viewsavedcharts-Dark.svg");
+}
+html.theme-dark
+  .topmost-reset-chart-item:hover
+  .custom-topbar-item-container
+  .reset-chart-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/reset-dark.svg");
+}
+html.theme-dark
+  .topmost-change-theme-item:hover
+  .custom-topbar-item-container
+  .change-theme-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/theme-switch-dark.svg");
+}
+
+html.theme-dark
+  .topmost-user-settings-item:hover
+  .custom-topbar-item-container
+  .user-settings-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Usersettings-Dark.svg");
+}
+html.theme-dark
+  .topmost-popout-item:hover
+  .custom-topbar-item-container
+  .popout-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Pop-out-chart-Dark.svg");
+}
+html.theme-dark
+  .topmost-basket-item:hover
+  .custom-topbar-item-container
+  .basket-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Basket-orders-Dark.svg");
+}
+html.theme-dark
+  .topmost-authorize-item:hover
+  .custom-topbar-item-container
+  .authorize-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Holding-Authorization-Dark.svg");
+}
+html.theme-dark
+  .topmost-add-funds-item:hover
+  .custom-topbar-item-container
+  .add-funds-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Funds-Dark.svg");
+}
+html.theme-dark
+  .topmost-report-bug-item:hover
+  .custom-topbar-item-container
+  .report-bug-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/reportBugDark.svg");
+}
+html.theme-dark
+  .topmost-active-option-chain-item:hover
+  .custom-topbar-item-container
+  .active-option-chain-item
+  img {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Option-chain-dark.svg");
+}
+html.theme-dark
+  .topmost-visit-discover-item:hover
+  .custom-topbar-item-container
+  .visit-discover-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .visit-discover-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/discover_dark_theme.svg");
+}
+.dashboard-breakeven-text {
+  color: #131722 !important;
+}
+html.theme-dark .dashboard-breakeven-text {
+  color: #d1d4dc !important;
+}
+
+.custom-topbar-topmost-element {
+  height: calc(100% - 4px);
+  border-radius: 5px;
+}
+
+.form-MgR0zejo .arrow-merBkM5y {
+  display: none !important;
+}
+.menu-MgR0zejo.button-merBkM5y.apply-common-tooltip.accessible-merBkM5y,
+.menu-MgR0zejo.button-merBkM5y.apply-common-tooltip {
+  pointer-events: none !important;
+}
+.menu-MgR0zejo.button-merBkM5y.apply-common-tooltip {
+  justify-content: center;
+}
+
+.topmost-beta-all-item .topbar-img-container {
+  width: 63px;
+}
+.topmost-beta-all-item .custom-topbar-item-large .topbar-img-container {
+  width: 48px;
+}
+.topmost-mtf-all-item .topbar-img-container {
+  min-width: 48px;
+}
+.topmost-mtf-all-item .custom-topbar-item-large .topbar-img-container {
+  width: 48px;
+}
+
+.topmost-beta-all-item .custom-topbar-item.beta-all-item .topbar-item {
+  border-radius: 37px;
+  background: linear-gradient(261deg, #fc706b 0%, #8d78ff 49.06%, #436af5 100%);
+}
+.beta-all-item-text-container {
+  color: #fff;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mtf-all-item-text-container {
+  color: #fff;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.beta-all-item-wrapper {
+  display: flex !important;
+}
+.beta-all-item-img-container {
+  height: 13px;
+  width: 13px;
+  margin-right: 6px;
+}
+.beta-all-item-img-container img {
+  height: 13px;
+  width: 13px;
+}
+.topmost-legacy-all-item:hover {
+  background-color: #eaebed;
+}
+
+/*
+ Hover for smart icon need to be done .
+*/
+
+html.theme-dark .topmost-legacy-all-item:hover {
+  background-color: #2a394e;
+}
+.ka-cell {
+  max-width: none !important;
+}
+.cellContent-Tu141ut0 {
+  max-width: none !important;
+}
+.ka-table {
+  table-layout: auto !important;
+}
+
+.topmost-beta-all-item
+  .custom-topbar-item-large.beta-all-item
+  .topbar-img-container {
+  width: 63px;
+}
+.topmost-beta-all-item
+  .custom-topbar-item-large.mtf-all-item
+  .topbar-img-container {
+  width: 63px;
+}
+
+.scalper-item .topbar-img-container img {
+  height: 26px;
+}
+
+.scalper-item .topbar-img-container img,
+.topmost-scalper-item .custom-topbar-item-container .scalper-item .topbar-img-container img,
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon .scalper-item,
+.fy-menu-logo--ost {
+  filter: none;
+}
+
+html.theme-dark .scalper-item .topbar-img-container img,
+html.theme-dark
+  .topmost-scalper-item
+  .custom-topbar-item-container
+  .scalper-item
+  .topbar-img-container
+  img,
+html.theme-dark #fyers-topbar-tools-menu .fyers-topbar-tools-icon .scalper-item,
+html.theme-dark .fy-menu-logo--ost,
+html.dark .fy-menu-logo--ost,
+.theme-dark .fy-menu-logo--ost,
+.dark .fy-menu-logo--ost {
+  filter: brightness(0) invert(1) !important;
+}
+
+.topmost-scalper-item,
+.topmost-scalper-item .scalper-item,
+.topmost-scalper-item .scalper-item .topbar-item,
+.topmost-scalper-item .scalper-item .topbar-img-container,
+.topmost-scalper-item .scalper-item .topbar-item-label,
+.topmost-scalper-item .scalper-item .fyers-prime-new-tag,
+.topmost-scalper-item .scalper-item .fyers-topbar-tools-new-badge,
+.topmost-referral-gift-item,
+.topmost-referral-gift-item .referral-gift-item,
+.topmost-referral-gift-item .referral-gift-item .topbar-item,
+.topmost-referral-gift-item .referral-gift-item .topbar-img-container,
+.topmost-referral-gift-item .referral-gift-item .topbar-item-label,
+.topmost-referral-gift-item .referral-gift-item .fyers-prime-new-tag,
+.topmost-referral-gift-item .referral-gift-item .fyers-topbar-tools-new-badge,
+.topmost-orderflow-item,
+.topmost-orderflow-item .orderflow-item,
+.topmost-orderflow-item .orderflow-item .topbar-item,
+.topmost-orderflow-item .orderflow-item .topbar-img-container,
+.topmost-orderflow-item .orderflow-item .topbar-item-label,
+.topmost-orderflow-item .orderflow-item .fyers-prime-new-tag,
+.topmost-orderflow-item .orderflow-item .fyers-topbar-tools-new-badge,
+.topmost-smart-script-item,
+.topmost-smart-script-item .smart-script-item,
+.topmost-smart-script-item .smart-script-item .topbar-item,
+.topmost-smart-script-item .smart-script-item .topbar-img-container,
+.topmost-smart-script-item .smart-script-item .topbar-item-label,
+.topmost-smart-script-item .smart-script-item .fyers-prime-new-tag,
+.topmost-smart-script-item .smart-script-item .fyers-topbar-tools-new-badge,
+.topmost-liquidity-lens-item,
+.topmost-liquidity-lens-item .liquidity-lens-item,
+.topmost-liquidity-lens-item .liquidity-lens-item .topbar-item,
+.topmost-liquidity-lens-item .liquidity-lens-item .topbar-img-container,
+.topmost-liquidity-lens-item .liquidity-lens-item .topbar-item-label,
+.topmost-liquidity-lens-item .liquidity-lens-item .fyers-prime-new-tag,
+.topmost-liquidity-lens-item .liquidity-lens-item .fyers-topbar-tools-new-badge {
+  cursor: pointer !important;
+}
+
+.scalper-item .fyers-prime-new-tag,
+.scalper-item .fyers-prime-new-tag img,
+.scalper-item .fyers-topbar-tools-new-badge,
+.orderflow-item .fyers-prime-new-tag,
+.orderflow-item .fyers-prime-new-tag img,
+.orderflow-item .fyers-topbar-tools-new-badge,
+.smart-script-item .fyers-prime-new-tag,
+.smart-script-item .fyers-prime-new-tag img,
+.smart-script-item .fyers-topbar-tools-new-badge,
+.liquidity-lens-item .fyers-prime-new-tag,
+.liquidity-lens-item .fyers-prime-new-tag img,
+.liquidity-lens-item .fyers-topbar-tools-new-badge {
+  filter: none !important;
+  height: auto;
+}
+
+.orderflow-item .topbar-img-container img,
+.smart-script-item .topbar-img-container img,
+.liquidity-lens-item .topbar-img-container img {
+  filter: none;
+}
+
+html.theme-dark .orderflow-item .topbar-img-container img,
+html.dark .orderflow-item .topbar-img-container img,
+html.theme-dark .smart-script-item .topbar-img-container img,
+html.dark .smart-script-item .topbar-img-container img,
+html.theme-dark .liquidity-lens-item .topbar-img-container img,
+html.dark .liquidity-lens-item .topbar-img-container img {
+  filter: brightness(0) invert(1) !important;
+}
+
+.smart-script-item .topbar-img-container img.fyers-topbar-corner-badge,
+.liquidity-lens-item .topbar-img-container img.fyers-topbar-corner-badge,
+html.theme-dark .smart-script-item .topbar-img-container img.fyers-topbar-corner-badge,
+html.dark .smart-script-item .topbar-img-container img.fyers-topbar-corner-badge,
+html.theme-dark .liquidity-lens-item .topbar-img-container img.fyers-topbar-corner-badge,
+html.dark .liquidity-lens-item .topbar-img-container img.fyers-topbar-corner-badge {
+  filter: none !important;
+}
+
+.fy-menu-logo--smart-charts {
+  filter: brightness(0) !important;
+}
+
+html.theme-dark .fy-menu-logo--smart-charts,
+html.dark .fy-menu-logo--smart-charts,
+.theme-dark .fy-menu-logo--smart-charts,
+.dark .fy-menu-logo--smart-charts {
+  filter: brightness(0) invert(1) !important;
+}
+
+.topbar-img-container:nth-child(-n + 3) {
+  cursor: pointer;
+}
+
+div[data-section-name="bracketsPLDisplay"] {
+  display: none !important;
+}
+
+div[data-section-name="saveLeftChartEdge"] {
+  display: none !important;
+}
+
+button[aria-label="Sync drawings options"] {
+  display: none;
+}
+
+.custom-topbar-item.quickTrade-item .topbar-item .topbar-img-container {
+  width: 100px;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 0px;
+  height: 23px;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #ccc;
+  -webkit-transition: 0.4s;
+  transition: 0.4s;
+  width: 43px;
+}
+
+.slider:before {
+  position: absolute;
+  content: "";
+  height: 16px;
+  width: 16px;
+  left: 4px;
+  bottom: 4px;
+  background-color: white;
+  -webkit-transition: 0.4s;
+  transition: 0.4s;
+  background-image: url(https://assets.fyers.in/images/quickTrade/thunderOff.svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+}
+
+input:checked + .slider {
+  background-color: #436af5;
+}
+
+input:focus + .slider {
+  box-shadow: 0 0 1px #436af5;
+}
+
+input:checked + .slider:before {
+  -webkit-transform: translateX(18px);
+  -ms-transform: translateX(18px);
+  transform: translateX(18px);
+  background-image: url(https://assets.fyers.in/images/quickTrade/thunderOn.svg);
+}
+/* Rounded sliders */
+.slider.round {
+  border-radius: 34px;
+}
+
+.slider.round:before {
+  border-radius: 50%;
+}
+.QuickTradeCheckbox {
+  width: 70px;
+}
+/* .fiaBox{
+  width: 70px;
+} */
+.quickTradeTextHeader {
+  display: flex;
+  flex-direction: column;
+  color: #20232b;
+  font-feature-settings:
+    "liga" off,
+    "clig" off;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 11px;
+  margin-right: 5px;
+}
+html.theme-dark .slider:before {
+  background-image: url(https://assets.fyers.in/images/quickTrade/thunderOffDark.svg);
+}
+
+html.theme-dark .slider {
+  background-color: #6a7582;
+}
+html.theme-dark input:checked + .slider {
+  background-color: #436af5;
+}
+html.theme-dark .quickTradeTextHeader {
+  color: #b2b5be;
+}
+html.theme-dark input:checked + .slider:before {
+  background-image: url(https://assets.fyers.in/images/quickTrade/thunderOn.svg);
+}
+
+html.theme-dark {
+  --icon-stroke-color: #d1d4dc;
+}
+
+.icon-GJX1EXhk svg.fy-alert-from-chart-icon {
+  height: 20px;
+  width: 20px;
+}
+/* Hiding product type selection in DOM */
+.trading-panel-content-LlInYWMC
+  .tv-dom-panel-WJ5VG8Pz
+  .bottomBlock-pOOE9kBn
+  .container-l6FVmx3S
+  .headerWrapper-tEyqHGm0,
+.trading-panel-content-LlInYWMC
+  .tv-dom-panel-WJ5VG8Pz
+  .bottomBlock-pOOE9kBn
+  .container-l6FVmx3S
+  .headerWrapper-tEyqHGm0
+  .header-tEyqHGm0 {
+  display: none !important;
+}
+
+html.theme-dark
+  .topmost-add-funds-item
+  .custom-topbar-item-container
+  .add-funds-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .add-funds-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Funds-Dark.svg");
+}
+
+html.theme-dark
+  .topmost-basket-item
+  .custom-topbar-item-container
+  .basket-item
+  img,
+html.theme-dark #fyers-topbar-tools-menu .fyers-topbar-tools-icon .basket-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Basket-orders-Dark.svg");
+}
+.topmost-fiaBox .custom-topbar-item-container .fiaBox img {
+  height: 24px !important;
+}
+
+html.theme-dark
+  .topmost-mtf-all-item
+  .custom-topbar-item-container
+  .mtf-all-item
+  img {
+  content: url("https://assets.fyers.in/fy_ui/mtf-icon-dark.svg");
+}
+html.theme-dark
+  .topmost-visit-instaoptions
+  .custom-topbar-item-container
+  .visit-instaoptions
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .visit-instaoptions {
+  content: url("https://assets.fyers.in/fy_ui/osb-dark.svg");
+}
+
+html.theme-dark
+  .topmost-my-account-item
+  .custom-topbar-item-container
+  .my-account-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .my-account-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/myAccountDark.svg");
+}
+
+html.theme-dark
+  .topmost-user-settings-item
+  .custom-topbar-item-container
+  .user-settings-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .user-settings-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Usersettings-Dark.svg");
+}
+
+html.theme-dark
+  .topmost-reset-chart-item
+  .custom-topbar-item-container
+  .reset-chart-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .reset-chart-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/reset-dark.svg");
+}
+html.theme-dark
+  .topmost-change-theme-item
+  .custom-topbar-item-container
+  .change-theme-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .change-theme-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/theme-switch-dark.svg");
+}
+
+html.theme-dark
+  .topmost-refresh-trading-item
+  .custom-topbar-item-container
+  .refresh-trading-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .refresh-trading-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/reset-dark.svg");
+}
+
+html.theme-dark
+  .topmost-popout-item
+  .custom-topbar-item-container
+  .popout-item
+  img,
+html.theme-dark #fyers-topbar-tools-menu .fyers-topbar-tools-icon .popout-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Pop-out-chart-Dark.svg");
+}
+
+html.theme-dark
+  .topmost-bar-replay-item
+  .custom-topbar-item-container
+  .bar-replay-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .bar-replay-item {
+  content: url("https://assets.fyers.in/fy_ui/bar-replay-dark.svg");
+}
+
+html.theme-dark
+  .topmost-saved-charts-item
+  .custom-topbar-item-container
+  .saved-charts-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .saved-charts-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Viewsavedcharts-Dark.svg");
+}
+
+html.theme-dark
+  .topmost-authorize-item
+  .custom-topbar-item-container
+  .authorize-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .authorize-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Holding-Authorization-Dark.svg");
+}
+
+html.theme-dark
+  .topmost-report-bug-item
+  .custom-topbar-item-container
+  .report-bug-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .report-bug-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/reportBugDark.svg");
+}
+
+html.theme-dark
+  .topmost-active-option-chain-item
+  .custom-topbar-item-container
+  .active-option-chain-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .active-option-chain-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Option-chain-dark.svg");
+}
+
+html.theme-dark
+  .topmost-active-smartOrderbook-item
+  .custom-topbar-item-container
+  .active-smartOrderbook-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .active-smartOrderbook-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Smart-OrderBook-Dark.svg");
+}
+
+html.theme-dark
+  .topmost-exit-all-item
+  .custom-topbar-item-container
+  .exit-all-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .exit-all-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/dark/Manage-Dark.svg");
+}
+
+html.theme-dark .custom-topbar-item-container .product-menu-item img {
+  display: block !important;
+}
+
+html.theme-dark
+  .topmost-referral-gift-item
+  .custom-topbar-item-container
+  .referral-gift-item
+  .topbar-img-container
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .referral-gift-item {
+  filter: brightness(1) invert(1) !important;
+}
+
+.topmost-privacy-item
+  .custom-topbar-item-container
+  .privacy-item.privacy-active
+  img,
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon .privacy-item.privacy-active,
+#fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  img.privacy-item.privacy-active {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/hide.svg");
+}
+
+html.theme-dark
+  .topmost-privacy-item
+  .custom-topbar-item-container
+  .privacy-item.privacy-active
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .privacy-item.privacy-active,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  img.privacy-item.privacy-active {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/hide-light.svg");
+}
+.fyers-topbar-tools-trigger-chevron {
+  flex-shrink: 0;
+  margin: 0 4px;
+  color: var(--fyers-tools-trigger-text);
+  opacity: 0.75;
+  position: relative;
+  top: 1px;
+}
+
+.fyers-topbar-tools-hint-anchor {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.topmost-topbar-tools-item:hover .fyers-topbar-tools-trigger-chevron {
+  opacity: 1;
+}
+
+.fyers-topbar-tools-new-badge {
+  padding-left: 2px;
+  padding-top: 2px;
+}
+
+.topmost-scalper-item .fyers-prime-new-tag {
+  display: flex;
+  align-items: center;
+}
+html.theme-dark
+  .topmost-privacy-item
+  .custom-topbar-item-container
+  .privacy-item
+  img,
+html.theme-dark
+  #fyers-topbar-tools-menu
+  .fyers-topbar-tools-icon
+  .privacy-item {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/iconfix/show-light.svg");
+}
+
+.news-item__breadcrumbs-s41Hg8lO span:nth-child(3) {
+  display: none;
+}
+
+.news-item__breadcrumbs-s41Hg8lO > :not(:last-child):after {
+  content: none;
+}
+
+.news-item__breadcrumbs-s41Hg8lO > :first-child::after {
+  content: "\00b7";
+  margin: 0 4px;
+}
+
+.news-item-s41Hg8lO {
+  cursor: pointer;
+}
+
+.news-item__title-s41Hg8lO {
+  font-weight: 500;
+}
+
+.news-item-s41Hg8lO:hover {
+  background-color: #f0f3fa;
+  cursor: pointer;
+}
+
+html.theme-dark .news-item-s41Hg8lO:hover {
+  background-color: #2a2e39;
+}
+
+.bar-replay-item .topbar-img-container img {
+  height: 26px;
+}
+
+/* Topbar tools onboarding hint */
+#fyers-topbar-tools-hint {
+  --fyers-tools-hint-bg: #ffffff;
+  --fyers-tools-hint-border: rgba(17, 24, 39, 0.12);
+  --fyers-tools-hint-shadow: rgba(15, 23, 42, 0.14);
+  --fyers-tools-hint-text: #111827;
+  --fyers-tools-hint-close: rgba(17, 24, 39, 0.45);
+  --fyers-tools-hint-close-hover: rgba(17, 24, 39, 0.75);
+  position: fixed;
+  left: var(--fyers-tools-hint-left);
+  top: var(--fyers-tools-hint-top);
+  z-index: 100001;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: min(260px, calc(100vw - 16px));
+  padding: 10px 10px 10px 12px;
+  background: var(--fyers-tools-hint-bg);
+  border: 1px solid var(--fyers-tools-hint-border);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px var(--fyers-tools-hint-shadow);
+  pointer-events: auto;
+  animation: fyers-topbar-tools-hint-in 0.22s ease-out;
+}
+
+#fyers-topbar-tools-hint::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: var(--fyers-tools-hint-arrow-left);
+  width: 10px;
+  height: 10px;
+  background: var(--fyers-tools-hint-bg);
+  border-top: 1px solid var(--fyers-tools-hint-border);
+  border-left: 1px solid var(--fyers-tools-hint-border);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+html.theme-dark #fyers-topbar-tools-hint {
+  --fyers-tools-hint-bg: #262626;
+  --fyers-tools-hint-border: rgba(255, 255, 255, 0.08);
+  --fyers-tools-hint-shadow: rgba(0, 0, 0, 0.35);
+  --fyers-tools-hint-text: #eaebed;
+  --fyers-tools-hint-close: rgba(234, 235, 237, 0.55);
+  --fyers-tools-hint-close-hover: #eaebed;
+}
+
+#fyers-topbar-tools-hint .fyers-topbar-tools-hint-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+#fyers-topbar-tools-hint .fyers-topbar-tools-hint-star {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+#fyers-topbar-tools-hint .fyers-topbar-tools-hint-text {
+  flex: 1;
+  margin: 0;
+  color: var(--fyers-tools-hint-text);
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 400;
+}
+
+#fyers-topbar-tools-hint .fyers-topbar-tools-hint-close {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin: -2px -2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fyers-tools-hint-close);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#fyers-topbar-tools-hint .fyers-topbar-tools-hint-close:hover {
+  color: var(--fyers-tools-hint-close-hover);
+  background: rgba(17, 24, 39, 0.06);
+}
+
+html.theme-dark #fyers-topbar-tools-hint .fyers-topbar-tools-hint-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+@keyframes fyers-topbar-tools-hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Topbar tools dropdown (TOOLS menu) */
+#fyers-topbar-tools-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background: transparent;
+}
+
+#fyers-topbar-tools-menu {
+  --fyers-tools-bg: #ffffff;
+  --fyers-tools-border: rgba(17, 24, 39, 0.12);
+  --fyers-tools-shadow: rgba(15, 23, 42, 0.16);
+  --fyers-tools-text: #111827;
+  --fyers-tools-hover: rgba(17, 24, 39, 0.06);
+  --fyers-tools-scrollbar-thumb: #b8bcc4;
+  --fyers-tools-scrollbar-thumb-hover: #9aa0ab;
+  position: fixed;
+  left: var(--fyers-tools-left);
+  top: var(--fyers-tools-top);
+  min-width: 220px;
+  max-width: 266px;
+  max-height: min(480px, calc(100dvh - var(--fyers-tools-top) - 16px));
+  background: var(--fyers-tools-bg);
+  border: 1px solid var(--fyers-tools-border);
+  border-radius: 6px;
+  box-shadow: 0 16px 40px var(--fyers-tools-shadow);
+  padding: 8px;
+  overflow: hidden;
+  z-index: 100000;
+}
+
+html.theme-dark #fyers-topbar-tools-menu {
+  --fyers-tools-bg: #262626;
+  --fyers-tools-border: rgba(255, 255, 255, 0.08);
+  --fyers-tools-shadow: rgba(0, 0, 0, 0.35);
+  --fyers-tools-text: #eaebed;
+  --fyers-tools-hover: rgba(255, 255, 255, 0.08);
+  --fyers-tools-scrollbar-thumb: #484b50;
+  --fyers-tools-scrollbar-thumb-hover: #5a5d63;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-menu-scroll {
+  max-height: min(464px, calc(100dvh - var(--fyers-tools-top) - 32px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-menu-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-menu-thumb {
+  display: none;
+  position: absolute;
+  top: calc(8px + var(--fyers-tools-thumb-top, 0px));
+  right: 2px;
+  width: 4px;
+  height: var(--fyers-tools-thumb-height, 24px);
+  border-radius: 4px;
+  background: var(--fyers-tools-scrollbar-thumb);
+  pointer-events: auto;
+}
+
+#fyers-topbar-tools-menu.is-thumb-dragging {
+  user-select: none;
+}
+
+#fyers-topbar-tools-menu.is-thumb-dragging .fyers-topbar-tools-menu-thumb {
+  background-color: var(--fyers-tools-scrollbar-thumb-hover);
+}
+
+#fyers-topbar-tools-menu.has-overflow .fyers-topbar-tools-menu-thumb {
+  display: block;
+}
+
+#fyers-topbar-tools-menu.has-overflow:hover .fyers-topbar-tools-menu-thumb {
+  background: var(--fyers-tools-scrollbar-thumb-hover);
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--fyers-tools-text);
+  /* border-radius: 8px; */
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-row:hover {
+  background: var(--fyers-tools-hover);
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-width: 0;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon img,
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon svg,
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite svg {
+  height: 24px;
+  display: block;
+}
+
+/* These three fill more of their canvas than Option Chain does, so at 24px
+   they read larger than the rest of the menu. 20px brings them in line. */
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon img.orderflow-item,
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon img.smart-script-item,
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon img.liquidity-lens-item {
+  height: 20px;
+  width: 20px;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon:has(.privacy-item),
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon:has(.change-theme-item) {
+  width: 20px;
+  height: 24px;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon .privacy-item,
+#fyers-topbar-tools-menu .fyers-topbar-tools-icon .change-theme-item {
+  width: 18px;
+  height: 24px;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-title-text {
+  display: inline-flex;
+  align-items: center;
+  line-height: 20px;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-title .fyers-prime-new-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-title .fyers-topbar-tools-new-badge {
+  display: block;
+  height: auto;
+  padding-left: 0;
+  margin: 0;
+  align-self: center;
+  flex-shrink: 0;
+  padding-left: 6px;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--tv-color-popup-element-toolbox-text, grey);
+  flex-shrink: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite:focus,
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+#fyers-topbar-tools-menu
+  .fyers-topbar-tools-row:hover
+  .fyers-topbar-tools-favorite,
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite.is-favorite {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite:hover {
+  background: transparent;
+}
+
+html.theme-dark #fyers-topbar-tools-menu .fyers-topbar-tools-favorite:hover {
+  background: transparent;
+}
+
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite.is-favorite,
+#fyers-topbar-tools-menu .fyers-topbar-tools-favorite.is-favorite:hover {
+  color: #f9a825;
+}
+
+html.theme-dark #fyers-topbar-tools-menu .fyers-topbar-tools-favorite.is-favorite,
+html.theme-dark #fyers-topbar-tools-menu .fyers-topbar-tools-favorite.is-favorite:hover {
+  color: #f9a825;
+}
+
+.topmost-topbar-tools-item .custom-topbar-item-container {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.topmost-topbar-tools-item,
+.fyers-topbar-tools-trigger-button,
+.fyers-topbar-tools-trigger,
+.fyers-topbar-tools-trigger-icon,
+.topbar-tools-item {
+  cursor: pointer !important;
+}
+
+.fyers-topbar-tools-trigger-button {
+  --fyers-tools-trigger-text: #20232b;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center;
+  gap: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  border: 0 !important;
+  color: var(--fyers-tools-trigger-text) !important;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: normal;
+  padding: 0;
+  line-height: 1;
+  height: 100%;
+  width: 100%;
+}
+
+.fyers-topbar-tools-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1;
+}
+
+.fyers-topbar-tools-trigger-icon {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+  opacity: 0.85;
+}
+
+.topmost-topbar-tools-item:hover .fyers-topbar-tools-trigger-icon {
+  opacity: 1;
+}
+
+html.theme-dark .fyers-topbar-tools-trigger .fyers-topbar-tools-trigger-icon,
+html.theme-dark img.fyers-topbar-tools-trigger-icon {
+  content: url("https://assets.fyers.in/global-components/trade-icons/topBar/tool-icon-light.svg");
+}
+
+.fyers-topbar-tools-trigger-label {
+  display: flex;
+  align-items: center;
+  line-height: 1;
+}
+.toolbar-slot-reset-chart-item + [class*="separator"] {
+  display: none !important;
+}
+/* .toolbar-slot-add-funds-item + [class*="separator"] {
+  display: none !important;
+  } */
+
+html.theme-dark .fyers-topbar-tools-trigger-button {
+  --fyers-tools-trigger-text: #b2b5be;
+}
+
+html.theme-dark
+  .topmost-topbar-tools-item:hover
+  .fyers-topbar-tools-trigger-button {
+  --fyers-tools-trigger-text: #d1d4dc;
+}
+
+html.theme-dark .fyers-topbar-tools-trigger-icon {
+  opacity: 0.9;
+}
+
+html.theme-dark
+  .topmost-topbar-tools-item:hover
+  .fyers-topbar-tools-trigger-icon {
+  opacity: 1;
+}
+
+.fyers-topbar-tools-trigger-button:hover,
+.fyers-topbar-tools-trigger-button:focus,
+.fyers-topbar-tools-trigger-button:active {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.fyers-ytd-timeframe-active {
+  color: #2962ff !important;
+}
+
+@media (any-hover: hover) {
+  html.theme-dark .fyers-ytd-timeframe-active:hover {
+    color: #1e53e5 !important;
+  }
+}
+
+.fyers-ytd-slider-active [class*="inner-"] {
+  background-color: #2962ff;
+  height: 100%;
+  margin: 0 8px;
+}
+
+/* Fyers products dropdown (topbar) */
+.fyers-products-dropdown,
+.topmost-fyers-products-dropdown,
+.fyers-products-dropdown [class*="button-"],
+.fyers-products-dropdown-icon,
+.fyers-trader-icon {
+  cursor: pointer !important;
+}
+
+.fyers-products-dropdown [class*="button-"] {
+  height: 100% !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.topmost-fyers-products-dropdown:hover,
+.topmost-fyers-products-dropdown:has([aria-expanded="true"]) {
+  background-color: #f2f2f2 !important;
+}
+
+html.theme-dark .topmost-fyers-products-dropdown:hover,
+html.dark .topmost-fyers-products-dropdown:hover,
+html.theme-dark .topmost-fyers-products-dropdown:has([aria-expanded="true"]),
+html.dark .topmost-fyers-products-dropdown:has([aria-expanded="true"]) {
+  background-color: #303030 !important;
+}
+
+.fyers-trader-icon {
+  filter: brightness(0) !important;
+}
+
+html.theme-dark .fyers-trader-icon,
+html.dark .fyers-trader-icon,
+.theme-dark .fyers-trader-icon,
+.dark .fyers-trader-icon {
+  filter: invert(100%) grayscale(100%) brightness(1.15) !important;
+}
+
+.custom-dropdown-menu-item,
+.custom-dropdown-menu-item[data-fy-menu-decorated],
+[data-fy-menu-decorated="true"].custom-dropdown-menu-item {
+  cursor: pointer !important;
+  position: relative !important;
+  min-height: 48px !important;
+  height: 48px !important;
+  padding: 12px 16px !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  overflow: visible !important;
+  grid-template: none !important;
+  grid-auto-flow: unset !important;
+}
+
+.custom-dropdown-menu-item > .fy-menu-row {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+.fy-menu-hover-indicator {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  width: 3px !important;
+  height: auto !important;
+  max-height: 48px !important;
+  background-color: #436af5 !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  transition: opacity 0.15s ease !important;
+}
+
+html.fy-dropdown-menu-ready .custom-dropdown-menu-item:hover {
+  background-color: rgba(67, 106, 245, 0.08) !important;
+}
+
+html.theme-dark.fy-dropdown-menu-ready .custom-dropdown-menu-item:hover,
+html.dark.fy-dropdown-menu-ready .custom-dropdown-menu-item:hover,
+.theme-dark html.fy-dropdown-menu-ready .custom-dropdown-menu-item:hover,
+.dark html.fy-dropdown-menu-ready .custom-dropdown-menu-item:hover {
+  background-color: rgba(67, 106, 245, 0.15) !important;
+}
+
+html.fy-dropdown-menu-ready
+  .custom-dropdown-menu-item:hover
+  .fy-menu-hover-indicator {
+  opacity: 1 !important;
+}
+
+.fy-menu-row,
+.custom-dropdown-menu-item .fy-menu-row {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 12px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.custom-dropdown-menu-item .fy-menu-row > * {
+  flex-basis: auto !important;
+}
+
+.custom-dropdown-menu-item .fy-menu-row > .fy-menu-icon-slot {
+  width: 27px !important;
+  min-width: 27px !important;
+  max-width: 27px !important;
+  flex: 0 0 27px !important;
+}
+
+.fy-menu-text,
+.custom-dropdown-menu-item .fy-menu-text {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+}
+
+.fy-menu-label {
+  flex: 0 1 auto !important;
+  font-size: 14px !important;
+  line-height: 20px !important;
+  white-space: nowrap !important;
+}
+
+.fy-menu-external {
+  flex: 0 0 auto !important;
+  font-size: 14px !important;
+  font-weight: bold !important;
+  line-height: 1 !important;
+  opacity: 0.8 !important;
+}
+
+.fy-menu-icon-slot,
+.custom-dropdown-menu-item .fy-menu-icon-slot {
+  width: 27px !important;
+  min-width: 27px !important;
+  max-width: 27px !important;
+  flex: 0 0 27px !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.fy-menu-logo,
+.custom-dropdown-menu-item .fy-menu-logo {
+  flex-shrink: 0 !important;
+  object-fit: contain !important;
+  display: block !important;
+  max-width: 27px !important;
+}
+
+.fy-menu-logo--website {
+  width: 19px !important;
+  height: 26px !important;
+  margin-right: 5px !important;
+  vertical-align: middle !important;
+}
+
+.fy-menu-logo--color,
+html.theme-dark .fy-menu-logo--color,
+html.dark .fy-menu-logo--color,
+.theme-dark .fy-menu-logo--color,
+.dark .fy-menu-logo--color {
+  filter: none !important;
+}
+
+.custom-topbar-item.primeBox .topbar-item-label{
+  display: none !important;
+}

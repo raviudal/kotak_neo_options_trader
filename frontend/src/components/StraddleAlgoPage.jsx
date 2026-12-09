@@ -2637,7 +2637,7 @@ export default function StraddleAlgoPage({
         </div>
 
         {/* FULL-WIDTH CE & PE CHARTS WITH VWAP + ENTRY/SL LINES + SCALPING CONTROLS */}
-        <div className="w-full grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-2 gap-0">
           <OptionLegChartPanel
             title={`CE Chart (${chartData?.ce_strike || '--'} CE)`}
             optionType="CE"
@@ -2684,20 +2684,31 @@ export default function StraddleAlgoPage({
         <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
             <div className="flex flex-wrap items-center gap-3">
-              <h2 className="text-sm font-black text-slate-900">
+              <h2 className="text-base font-black text-slate-900">
                 {underlying} CE / PE Scalping P&amp;L &amp; Ledger
               </h2>
-              <div className="flex items-center gap-1.5 text-[11px] font-mono">
-                <span className={`px-2 py-0.5 rounded-lg border font-black ${(scalpState?.pnl_summary?.total || 0) >= 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-                  Today Net: {(scalpState?.pnl_summary?.total || 0) >= 0 ? '+' : ''}₹{Number(scalpState?.pnl_summary?.total || 0).toFixed(2)}
-                </span>
-                <span className="px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-700">
-                  Realized: <strong>₹{Number(scalpState?.pnl_summary?.realized || 0).toFixed(2)}</strong>
-                </span>
-                <span className="px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-700">
-                  Open MTM: <strong>₹{Number(scalpState?.pnl_summary?.unrealized || 0).toFixed(2)}</strong>
-                </span>
-              </div>
+              {(() => {
+                const ceOpen = scalpState?.ce_open;
+                const peOpen = scalpState?.pe_open;
+                const ceMtm = ceOpen && liveCeLtp > 0 ? (Number(liveCeLtp) - Number(ceOpen.entry_price || 0)) * Number(ceOpen.quantity || 0) : 0;
+                const peMtm = peOpen && livePeLtp > 0 ? (Number(livePeLtp) - Number(peOpen.entry_price || 0)) * Number(peOpen.quantity || 0) : 0;
+                const liveOpenMtm = (ceOpen || peOpen) ? (ceMtm + peMtm) : Number(scalpState?.pnl_summary?.unrealized || 0);
+                const realized = Number(scalpState?.pnl_summary?.realized || 0);
+                const liveTotal = realized + liveOpenMtm;
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-mono">
+                    <span className={`px-3 py-1 rounded-lg border font-black text-base ${liveTotal >= 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                      Today Net: {liveTotal >= 0 ? '+' : ''}₹{liveTotal.toFixed(2)}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-700">
+                      Realized: <strong>{realized >= 0 ? '+' : ''}₹{realized.toFixed(2)}</strong>
+                    </span>
+                    <span className={`px-2.5 py-1 rounded-lg border ${liveOpenMtm >= 0 ? 'bg-emerald-50/50 border-emerald-200 text-emerald-700' : 'bg-rose-50/50 border-rose-200 text-rose-700'}`}>
+                      Open MTM: <strong>{liveOpenMtm >= 0 ? '+' : ''}₹{liveOpenMtm.toFixed(2)}</strong>
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs font-bold">
