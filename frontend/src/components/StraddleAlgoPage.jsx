@@ -2522,6 +2522,8 @@ export default function StraddleAlgoPage({
             actionLoading={actionLoading}
             height={310}
             darkMode={darkMode}
+            liveBar={wsObj?.live_bar || null}
+            timeframe={timeframe}
           />
           <OptionLegChartPanel
             title={`PE Chart (${chartData?.pe_strike || '--'} PE)`}
@@ -2538,6 +2540,8 @@ export default function StraddleAlgoPage({
             actionLoading={actionLoading}
             height={310}
             darkMode={darkMode}
+            liveBar={wsObj?.live_bar || null}
+            timeframe={timeframe}
           />
         </div>
 

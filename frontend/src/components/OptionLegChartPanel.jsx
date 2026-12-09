@@ -37,7 +37,9 @@ export default function OptionLegChartPanel({
   onSetSl,
   actionLoading = false,
   height = 290,
-  darkMode = false
+  darkMode = false,
+  liveBar = null,
+  timeframe = 1
 }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
@@ -45,6 +47,8 @@ export default function OptionLegChartPanel({
   const prevVwapRef = useRef(null);
   const currVwapRef = useRef(null);
   const priceLinesRef = useRef([]);
+  const lastBucketRef = useRef(null);
+  const shouldFitRef = useRef(true);
   const [slInput, setSlInput] = useState('');
 
   useEffect(() => {
@@ -144,24 +148,67 @@ export default function OptionLegChartPanel({
   }, [darkMode]);
 
   useEffect(() => {
+    shouldFitRef.current = true;
+    lastBucketRef.current = null;
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
     if (!candleSeriesRef.current) return;
     if (!Array.isArray(candles) || candles.length === 0) {
       candleSeriesRef.current.setData([]);
       prevVwapRef.current?.setData([]);
       currVwapRef.current?.setData([]);
+      lastBucketRef.current = null;
       return;
     }
-    candleSeriesRef.current.setData(
-      candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }))
-    );
+    const mapped = candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+    lastBucketRef.current = mapped[mapped.length - 1];
+    candleSeriesRef.current.setData(mapped);
     prevVwapRef.current?.setData(
       candles.filter((c) => c.prev_day_vwap != null).map((c) => ({ time: c.time, value: c.prev_day_vwap }))
     );
     currVwapRef.current?.setData(
       candles.filter((c) => c.curr_day_vwap != null).map((c) => ({ time: c.time, value: c.curr_day_vwap }))
     );
-    chartRef.current?.timeScale().fitContent();
+    if (shouldFitRef.current) {
+      chartRef.current?.timeScale().fitContent();
+      shouldFitRef.current = false;
+    }
   }, [candles]);
+
+  // Live 1-second WebSocket tick update using the same straddleLive feed (zero extra API calls)
+  useEffect(() => {
+    const cs = candleSeriesRef.current;
+    const legPx = optionType === 'CE' ? Number(liveBar?.ce_close || 0) : Number(liveBar?.pe_close || 0);
+    if (!cs || !liveBar || legPx <= 0 || !lastBucketRef.current) return;
+
+    const istSec = liveBar.time + 19800;
+    const dayStartIst = Math.floor(istSec / 86400) * 86400;
+    const open0915Ist = dayStartIst + 9 * 3600 + 15 * 60;
+    const minsSinceOpen = Math.max(0, Math.floor((istSec - open0915Ist) / 60));
+    const bucketMins = Math.floor(minsSinceOpen / timeframe) * timeframe;
+    const bucketTime = (open0915Ist + bucketMins * 60) - 19800;
+
+    const prev = lastBucketRef.current;
+    let nextBar = null;
+    if (bucketTime === prev.time) {
+      nextBar = {
+        time: bucketTime,
+        open: prev.open,
+        high: Math.max(prev.high, legPx),
+        low: Math.min(prev.low, legPx),
+        close: legPx
+      };
+    } else if (bucketTime > prev.time) {
+      nextBar = { time: bucketTime, open: legPx, high: legPx, low: legPx, close: legPx };
+    }
+    if (nextBar && nextBar.time >= prev.time) {
+      lastBucketRef.current = nextBar;
+      try {
+        cs.update(nextBar);
+      } catch {}
+    }
+  }, [liveBar, optionType, timeframe]);
 
   // Render live Entry Price & Stop-Loss horizontal lines on the option chart
   useEffect(() => {
