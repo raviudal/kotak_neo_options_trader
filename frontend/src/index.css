@@ -144,9 +144,57 @@ html.dark .text-indigo-800 {
   color: #93c5fd !important;
 }
 
-html.dark .bg-slate-200 {
+html.dark .bg-slate-200,
+html.dark .bg-neutral-50,
+html.dark .bg-neutral-100,
+html.dark .bg-neutral-200,
+html.dark .bg-gray-50,
+html.dark .bg-gray-100,
+html.dark .bg-gray-200 {
   background-color: #1e293b !important;
   border-color: #334155 !important;
+}
+
+html.dark .text-black,
+html.dark .text-neutral-900,
+html.dark .text-neutral-800,
+html.dark .text-gray-900,
+html.dark .text-gray-800 {
+  color: #f1f5f9 !important;
+}
+
+html.dark .text-neutral-700,
+html.dark .text-neutral-600,
+html.dark .text-gray-700,
+html.dark .text-gray-600 {
+  color: #cbd5e1 !important;
+}
+
+html.dark .text-neutral-500,
+html.dark .text-neutral-400,
+html.dark .text-gray-500,
+html.dark .text-gray-400 {
+  color: #94a3b8 !important;
+}
+
+html.dark .border-neutral-200,
+html.dark .border-neutral-300,
+html.dark .border-gray-200,
+html.dark .border-gray-300,
+html.dark .border-black {
+  border-color: #334155 !important;
+}
+
+html.dark input,
+html.dark textarea {
+  background-color: #0f172a !important;
+  color: #f1f5f9 !important;
+  border-color: #334155 !important;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #64748b !important;
 }
 
 body {
