@@ -236,6 +236,7 @@ export default function StraddleAlgoPage({
   const pnlChartContainerRef = useRef(null);
   const pnlChartInstanceRef = useRef(null);
   const pnlBaselineSeriesRef = useRef(null);
+  const pnl920SeriesRef = useRef(null);
   const pnlMarkersPluginRef = useRef(null);
   const pnlPriceLinesRef = useRef([]);
   const pnlLookupRef = useRef({});
@@ -645,6 +646,15 @@ export default function StraddleAlgoPage({
 
     const pnlMarkers = createSeriesMarkers(baselineSeries, []);
 
+    const pnl920Series = pnlChart.addSeries(LineSeries, {
+      color: '#6366f1',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      title: '9:20 P&L',
+      priceFormat: { type: 'price', precision: 2, minMove: 0.5 }
+    });
+
     pnlChart.subscribeCrosshairMove((param) => {
       if (!param || !param.time) {
         setHoveredPnlPoint(null);
@@ -656,6 +666,7 @@ export default function StraddleAlgoPage({
 
     pnlChartInstanceRef.current = pnlChart;
     pnlBaselineSeriesRef.current = baselineSeries;
+    pnl920SeriesRef.current = pnl920Series;
     pnlMarkersPluginRef.current = pnlMarkers;
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -934,6 +945,7 @@ export default function StraddleAlgoPage({
   // 4c. Populate Intraday P&L Trend Chart (starting from 09:15 IST), Peak/Bottom lines & Entry/Exit markers
   useEffect(() => {
     const series = pnlBaselineSeriesRef.current;
+    const series920 = pnl920SeriesRef.current;
     const markersPlugin = pnlMarkersPluginRef.current;
     if (!series || !markersPlugin) return;
 
@@ -947,6 +959,7 @@ export default function StraddleAlgoPage({
 
     if (!chartData || chartData.underlying !== underlying || chartData.waiting_for_0916 || !Array.isArray(chartData.pnl_history) || chartData.pnl_history.length === 0) {
       series.setData([]);
+      if (series920) series920.setData([]);
       markersPlugin.setMarkers([]);
       pnlLookupRef.current = {};
       lastPnlPointRef.current = null;
@@ -964,6 +977,11 @@ export default function StraddleAlgoPage({
     pnlLookupRef.current = lookup;
     lastPnlPointRef.current = hist[hist.length - 1];
     series.setData(linePoints);
+
+    if (series920) {
+      const hist920 = Array.isArray(chartData.pnl_920_history) ? chartData.pnl_920_history : [];
+      series920.setData(hist920.map((pt) => ({ time: pt.time, value: Number(pt.pnl || 0) })));
+    }
 
     const stats = chartData.pnl_stats || {};
     const peakVal = Number(stats.peak_pnl || 0);
@@ -1729,7 +1747,8 @@ export default function StraddleAlgoPage({
 
           {/* 9:20 ATM Straddle Algo (20% SL, 1x Re-Entry, 3:20 Exit) P&L Card */}
           {(() => {
-            const p920 = algo920State?.pnl_summary?.COMBINED || { total: 0, trades_count: 0 };
+            const p920 = algo920State?.pnl_summary?.[underlying] || { total: 0, trades_count: 0 };
+            const p920All = algo920State?.pnl_summary?.COMBINED || { total: 0, trades_count: 0 };
             const u920Cfg = algo920State?.configs?.[underlying] || { is_running: 0, position_status: 'FLAT', reentry_count: 0 };
             const is920Run = Boolean(u920Cfg.is_running);
             return (
@@ -1753,7 +1772,7 @@ export default function StraddleAlgoPage({
                   {p920.total >= 0 ? '+' : ''}₹{Number(p920.total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
                 <span className="text-[10px] text-indigo-700 block font-mono truncate">
-                  {u920Cfg.position_status} • Re:{u920Cfg.reentry_count || 0}/1 • 20%SL
+                  {underlying}: {p920.trades_count || 0}T • {u920Cfg.position_status} • Re:{u920Cfg.reentry_count || 0}/1{p920All.trades_count > (p920.trades_count || 0) ? ` • All:${p920All.total >= 0 ? '+' : ''}₹${Number(p920All.total || 0).toFixed(0)}` : ''}
                 </span>
               </div>
             );

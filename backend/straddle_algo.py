@@ -1272,6 +1272,17 @@ class StraddleAlgoService:
         chart_trades = self._get_trades_for_dates(u, selected_dates)
         curr_bars_1m = [b for b in bars_1m if b.get("session") == "CURR"]
         pnl_history, pnl_stats = self._build_intraday_pnl_history(curr_bars_1m, chart_trades)
+        trades_920_today = []
+        if curr_bars_1m:
+            day_min_ts = int(curr_bars_1m[0]["ts"])
+            with get_db() as conn:
+                trades_920_today = [
+                    dict(r) for r in conn.execute(
+                        "SELECT * FROM straddle_920_trades WHERE underlying = ? AND entry_ts >= ? ORDER BY id ASC",
+                        (u, day_min_ts)
+                    ).fetchall()
+                ]
+        pnl_920_history, pnl_920_stats = self._build_intraday_pnl_history(curr_bars_1m, trades_920_today)
         ce_candles = self._build_leg_candles_with_vwap(raw_bars, selected_dates, prev_day_date, tf_val, "ce")
         pe_candles = self._build_leg_candles_with_vwap(raw_bars, selected_dates, prev_day_date, tf_val, "pe")
 
@@ -1318,6 +1329,8 @@ class StraddleAlgoService:
             "trades": chart_trades,
             "pnl_history": pnl_history,
             "pnl_stats": pnl_stats,
+            "pnl_920_history": pnl_920_history,
+            "pnl_920_stats": pnl_920_stats,
             "ce_candles": ce_candles,
             "pe_candles": pe_candles,
             "candles": enriched_candles
