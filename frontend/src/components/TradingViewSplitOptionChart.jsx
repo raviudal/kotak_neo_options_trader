@@ -204,7 +204,6 @@ export default function TradingViewSplitOptionChart({
       disabled_features: [
         'header_symbol_search',
         'header_compare',
-        'use_localstorage_for_settings',
         'trading_account_manager',
         'object_tree',
         'right_toolbar',
@@ -212,7 +211,10 @@ export default function TradingViewSplitOptionChart({
         'dom_widget',
         'order_panel',
       ],
-      enabled_features: ['hide_left_toolbar_by_default'],
+      enabled_features: ['hide_left_toolbar_by_default', 'use_localstorage_for_settings'],
+      client_id: 'neotrader_tv',
+      user_id: 'trader',
+      auto_save_delay: 1,
       overrides: {
         'paneProperties.background': darkMode ? '#0f172a' : '#ffffff',
         'paneProperties.backgroundType': 'solid',
@@ -339,10 +341,10 @@ export default function TradingViewSplitOptionChart({
         } catch {}
       }
 
-      // 2. SL OrderLine (red, draggable; defaults to 12 points below entry if not set)
+      // 2. SL OrderLine (red, draggable; defaults to 10% below entry if not set)
       const backendSl = Number(openPos?.sl_price || 0);
       if (backendSl > 0) slPricesRef.current[leg] = backendSl;
-      else if (!slPricesRef.current[leg]) slPricesRef.current[leg] = Math.max(0.05, Number((entryPx - 12).toFixed(2)));
+      else if (!slPricesRef.current[leg]) slPricesRef.current[leg] = Number((entryPx * 0.90).toFixed(2));
       const slPx = slPricesRef.current[leg];
 
       if (slPx > 0) {
@@ -397,10 +399,10 @@ export default function TradingViewSplitOptionChart({
         clearLine('sl');
       }
 
-      // 3. Target OrderLine (amber/gold, draggable; defaults to +25% above entry)
+      // 3. Target OrderLine (amber/gold, draggable; defaults to +20% above entry)
       const backendTgt = Number(openPos?.target_price || 0);
       if (backendTgt > 0) targetPricesRef.current[leg] = backendTgt;
-      else if (!targetPricesRef.current[leg]) targetPricesRef.current[leg] = Number((entryPx * 1.25).toFixed(2));
+      else if (!targetPricesRef.current[leg]) targetPricesRef.current[leg] = Number((entryPx * 1.20).toFixed(2));
       const tgtPx = targetPricesRef.current[leg];
 
       if (tgtPx > 0) {
