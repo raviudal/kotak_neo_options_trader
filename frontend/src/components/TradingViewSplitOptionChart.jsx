@@ -1,9 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 /**
  * Single TradingView Advanced Charting Library widget split into 2 side-by-side panes ('2h'):
- * - Left pane (chart 0): CE Option + VWAP + CE Entry/SL lines
- * - Right pane (chart 1): PE Option + VWAP + PE Entry/SL lines
+ * - Left pane (chart 0): CE Option + VWAP + TV native PositionLine (Entry + live P&L + Close) & OrderLines (SL / Target)
+ * - Right pane (chart 1): PE Option + VWAP + TV native PositionLine (Entry + live P&L + Close) & OrderLines (SL / Target)
  */
 export default function TradingViewSplitOptionChart({
   ceSymbol,
@@ -18,14 +18,22 @@ export default function TradingViewSplitOptionChart({
   height = 480,
   ceOpenPos = null,
   peOpenPos = null,
+  onExitAll = null,
+  onSetSl = null,
 }) {
   const containerRef = useRef(null);
   const widgetRef = useRef(null);
+  const [chartsReady, setChartsReady] = useState(false);
 
   const ceCandlesRef = useRef(ceCandles);
   const peCandlesRef = useRef(peCandles);
   const subsRef = useRef({ CE: null, PE: null });
   const lastBarsRef = useRef({ CE: null, PE: null });
+  const linesRef = useRef({
+    CE: { pos: null, sl: null, tgt: null },
+    PE: { pos: null, sl: null, tgt: null },
+  });
+  const targetPricesRef = useRef({ CE: null, PE: null });
 
   useEffect(() => {
     ceCandlesRef.current = Array.isArray(ceCandles) ? ceCandles : [];
@@ -96,9 +104,11 @@ export default function TradingViewSplitOptionChart({
     pushTick('PE', livePeLtp);
   }, [liveCeLtp, livePeLtp, liveBar, timeframe]);
 
+  // Initialize TradingView widget
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !window.TradingView || !window.TradingView.widget) return;
+    setChartsReady(false);
 
     const ceSym = ceSymbol || 'CE_OPTION';
     const peSym = peSymbol || 'PE_OPTION';
@@ -153,7 +163,6 @@ export default function TradingViewSplitOptionChart({
           volume: Number(c.volume || 1),
         }));
 
-        // On firstDataRequest, return ALL 2-day bars (prev day + today) so 1m TF always shows previous day too
         if (periodParams.firstDataRequest) {
           lastBarsRef.current[leg] = allBars[allBars.length - 1];
           onHistoryCallback(allBars, { noData: false });
@@ -173,9 +182,7 @@ export default function TradingViewSplitOptionChart({
         const leg = getLegForSymbol(symbolInfo.name);
         subsRef.current[leg] = onRealtimeCallback;
       },
-      unsubscribeBars: (subscriberUID) => {
-        // Keep active subscriptions clean on widget unmount
-      },
+      unsubscribeBars: () => {},
     };
 
     const widget = new window.TradingView.widget({
@@ -209,47 +216,182 @@ export default function TradingViewSplitOptionChart({
     widget.onChartReady(() => {
       try {
         widget.setLayout('2h');
-
-        const setupPane = (chart, sym, openPos) => {
+        const setupPane = (chart, sym) => {
           if (!chart) return;
           chart.setSymbol(sym, resStr, () => {
             try {
               chart.createStudy('VWAP', false, false);
-              if (openPos && Number(openPos.entry_price) > 0) {
-                chart.createOrderLine()
-                  .setPrice(Number(openPos.entry_price))
-                  .setText(`ENTRY @ ₹${Number(openPos.entry_price).toFixed(1)}`)
-                  .setLineColor('#2563eb')
-                  .setBodyBackgroundColor('#2563eb')
-                  .setBodyTextColor('#ffffff');
-              }
-              if (openPos && Number(openPos.sl_price) > 0) {
-                chart.createOrderLine()
-                  .setPrice(Number(openPos.sl_price))
-                  .setText(`SL @ ₹${Number(openPos.sl_price).toFixed(1)}`)
-                  .setLineColor('#e11d48')
-                  .setBodyBackgroundColor('#e11d48')
-                  .setBodyTextColor('#ffffff');
-              }
             } catch {}
           });
         };
-
-        setupPane(widget.chart(0), ceSym, ceOpenPos);
-        setupPane(widget.chart(1), peSym, peOpenPos);
+        setupPane(widget.chart(0), ceSym);
+        setupPane(widget.chart(1), peSym);
+        setChartsReady(true);
       } catch {}
     });
 
     widgetRef.current = widget;
 
     return () => {
+      setChartsReady(false);
       subsRef.current = { CE: null, PE: null };
+      linesRef.current = {
+        CE: { pos: null, sl: null, tgt: null },
+        PE: { pos: null, sl: null, tgt: null },
+      };
       try {
         widget.remove();
       } catch {}
       widgetRef.current = null;
     };
   }, [ceSymbol, peSymbol, timeframe, darkMode]);
+
+  // Reactively sync TV native PositionLine (Entry + live P&L + Close) & OrderLines (SL / Target)
+  useEffect(() => {
+    const widget = widgetRef.current;
+    if (!chartsReady || !widget) return;
+
+    const syncLegLines = (paneIdx, leg, openPos, ltp) => {
+      let chart;
+      try {
+        chart = widget.chart(paneIdx);
+      } catch {
+        return;
+      }
+      if (!chart) return;
+
+      const store = linesRef.current[leg];
+      const clearLine = (key) => {
+        if (store[key]) {
+          try {
+            store[key].remove();
+          } catch {}
+          store[key] = null;
+        }
+      };
+
+      const entryPx = Number(openPos?.avg_entry_price ?? openPos?.entry_price ?? 0);
+      const qty = Number(openPos?.quantity || 0);
+      const lots = Number(openPos?.lots || 1);
+
+      if (!openPos || entryPx <= 0 || qty <= 0) {
+        clearLine('pos');
+        clearLine('sl');
+        clearLine('tgt');
+        targetPricesRef.current[leg] = null;
+        return;
+      }
+
+      const curPx = Number(ltp || entryPx);
+      const pnl = (curPx - entryPx) * qty;
+      const isProfit = pnl >= 0;
+      const pnlText = `${isProfit ? '+' : '-'}₹${Math.abs(pnl).toFixed(2)}`;
+      const posColor = isProfit ? '#059669' : '#e11d48';
+
+      // 1. Entry PositionLine with live P&L and Close (×) button
+      try {
+        if (!store.pos) {
+          store.pos = chart.createPositionLine()
+            .onClose(() => {
+              if (onExitAll) onExitAll(leg);
+            });
+        }
+        store.pos
+          .setPrice(entryPx)
+          .setQuantity(`${lots}L`)
+          .setText(pnlText)
+          .setLineColor(posColor)
+          .setLineWidth(1.5)
+          .setBodyBackgroundColor(darkMode ? '#0f172a' : '#ffffff')
+          .setBodyBorderColor(posColor)
+          .setBodyTextColor(posColor)
+          .setQuantityBackgroundColor(posColor)
+          .setQuantityBorderColor(posColor)
+          .setQuantityTextColor('#ffffff')
+          .setCloseButtonBackgroundColor(darkMode ? '#0f172a' : '#ffffff')
+          .setCloseButtonBorderColor(posColor)
+          .setCloseButtonIconColor(posColor);
+      } catch {}
+
+      // 2. SL OrderLine (red, draggable)
+      const slPx = Number(openPos?.sl_price || 0);
+      if (slPx > 0) {
+        try {
+          if (!store.sl) {
+            store.sl = chart.createOrderLine()
+              .onMove(() => {
+                try {
+                  const newSl = Number(store.sl.getPrice().toFixed(2));
+                  if (newSl > 0 && onSetSl) onSetSl(leg, newSl);
+                } catch {}
+              })
+              .onCancel(() => {
+                if (onSetSl) onSetSl(leg, 0);
+              });
+          }
+          const slPnl = (slPx - entryPx) * qty;
+          store.sl
+            .setPrice(slPx)
+            .setQuantity('SL')
+            .setText(`SL ${slPnl >= 0 ? '+' : '-'}₹${Math.abs(slPnl).toFixed(0)}`)
+            .setLineColor('#e11d48')
+            .setLineWidth(1.5)
+            .setBodyBackgroundColor(darkMode ? '#0f172a' : '#ffffff')
+            .setBodyBorderColor('#e11d48')
+            .setBodyTextColor('#e11d48')
+            .setQuantityBackgroundColor('#e11d48')
+            .setQuantityBorderColor('#e11d48')
+            .setQuantityTextColor('#ffffff')
+            .setCancelButtonBackgroundColor(darkMode ? '#0f172a' : '#ffffff')
+            .setCancelButtonBorderColor('#e11d48')
+            .setCancelButtonIconColor('#e11d48');
+        } catch {}
+      } else {
+        clearLine('sl');
+      }
+
+      // 3. Target OrderLine (amber/gold, draggable; defaults to +20% above entry if not yet set)
+      const tgtPx = Number(openPos?.target_price || targetPricesRef.current[leg] || 0);
+      if (tgtPx > 0) {
+        try {
+          if (!store.tgt) {
+            store.tgt = chart.createOrderLine()
+              .onMove(() => {
+                try {
+                  const newTgt = Number(store.tgt.getPrice().toFixed(2));
+                  if (newTgt > 0) targetPricesRef.current[leg] = newTgt;
+                } catch {}
+              })
+              .onCancel(() => {
+                targetPricesRef.current[leg] = null;
+                clearLine('tgt');
+              });
+          }
+          const tgtPnl = (tgtPx - entryPx) * qty;
+          store.tgt
+            .setPrice(tgtPx)
+            .setQuantity('TGT')
+            .setText(`TGT ${tgtPnl >= 0 ? '+' : '-'}₹${Math.abs(tgtPnl).toFixed(0)}`)
+            .setLineColor('#d97706')
+            .setLineWidth(1.5)
+            .setBodyBackgroundColor(darkMode ? '#0f172a' : '#ffffff')
+            .setBodyBorderColor('#d97706')
+            .setBodyTextColor('#d97706')
+            .setQuantityBackgroundColor('#d97706')
+            .setQuantityBorderColor('#d97706')
+            .setQuantityTextColor('#ffffff')
+            .setCancelButtonBackgroundColor(darkMode ? '#0f172a' : '#ffffff')
+            .setCancelButtonBorderColor('#d97706')
+            .setCancelButtonIconColor('#d97706');
+        } catch {}
+      } else {
+        clearLine('tgt');
+      }
+    };
+
+    syncLegLines(0, 'CE', ceOpenPos, liveCeLtp);
+    syncLegLines(1, 'PE', peOpenPos, livePeLtp);
+  }, [chartsReady, ceOpenPos, peOpenPos, liveCeLtp, livePeLtp, darkMode, onExitAll, onSetSl]);
 
   return (
     <div

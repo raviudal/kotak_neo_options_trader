@@ -2671,6 +2671,8 @@ export default function StraddleAlgoPage({
             height={480}
             ceOpenPos={scalpState?.ce_open || null}
             peOpenPos={scalpState?.pe_open || null}
+            onExitAll={handleScalpExitAll}
+            onSetSl={handleScalpSetSl}
           />
 
           <div className="grid grid-cols-1 lg:grid-cols-2 border-t border-slate-100">
@@ -2709,8 +2711,10 @@ export default function StraddleAlgoPage({
               {(() => {
                 const ceOpen = scalpState?.ce_open;
                 const peOpen = scalpState?.pe_open;
-                const ceMtm = ceOpen && liveCeLtp > 0 ? (Number(liveCeLtp) - Number(ceOpen.entry_price || 0)) * Number(ceOpen.quantity || 0) : 0;
-                const peMtm = peOpen && livePeLtp > 0 ? (Number(livePeLtp) - Number(peOpen.entry_price || 0)) * Number(peOpen.quantity || 0) : 0;
+                const ceEntry = Number(ceOpen?.avg_entry_price ?? ceOpen?.entry_price ?? 0);
+                const peEntry = Number(peOpen?.avg_entry_price ?? peOpen?.entry_price ?? 0);
+                const ceMtm = ceOpen && liveCeLtp > 0 && ceEntry > 0 ? (Number(liveCeLtp) - ceEntry) * Number(ceOpen.quantity || 0) : 0;
+                const peMtm = peOpen && livePeLtp > 0 && peEntry > 0 ? (Number(livePeLtp) - peEntry) * Number(peOpen.quantity || 0) : 0;
                 const liveOpenMtm = (ceOpen || peOpen) ? (ceMtm + peMtm) : Number(scalpState?.pnl_summary?.unrealized || 0);
                 const realized = Number(scalpState?.pnl_summary?.realized || 0);
                 const liveTotal = realized + liveOpenMtm;
