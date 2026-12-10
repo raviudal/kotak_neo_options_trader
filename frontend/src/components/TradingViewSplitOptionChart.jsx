@@ -39,6 +39,7 @@ export default function TradingViewSplitOptionChart({
   });
   const slPricesRef = useRef({ CE: null, PE: null });
   const targetPricesRef = useRef({ CE: null, PE: null });
+  const triggeredExitRef = useRef({ CE: null, PE: null });
 
   useEffect(() => {
     ceCandlesRef.current = Array.isArray(ceCandles) ? ceCandles : [];
@@ -292,6 +293,7 @@ export default function TradingViewSplitOptionChart({
         clearLine('tgt');
         slPricesRef.current[leg] = null;
         targetPricesRef.current[leg] = null;
+        triggeredExitRef.current[leg] = null;
         return;
       }
 
@@ -452,6 +454,28 @@ export default function TradingViewSplitOptionChart({
 
     syncLegLines(0, 'CE', ceOpenPos, liveCeLtp);
     syncLegLines(1, 'PE', peOpenPos, livePeLtp);
+
+    // Live SL / Target auto-execution on WebSocket ticks (works in both PAPER & REAL mode via onExitAll)
+    const checkAutoExit = (leg, openPos, ltp) => {
+      if (!openPos || !onExitAll || !ltp || ltp <= 0) return;
+      const entryPx = Number(openPos?.avg_entry_price ?? openPos?.entry_price ?? 0);
+      const qty = Number(openPos?.quantity || 0);
+      if (entryPx <= 0 || qty <= 0) return;
+
+      const slPx = Number(slPricesRef.current[leg] || 0);
+      const tgtPx = Number(targetPricesRef.current[leg] || 0);
+      const hitSl = slPx > 0 && Number(ltp) <= slPx;
+      const hitTgt = tgtPx > 0 && Number(ltp) >= tgtPx;
+      if (hitSl || hitTgt) {
+        const posKey = `${openPos.id || entryPx}_${qty}`;
+        if (triggeredExitRef.current[leg] !== posKey) {
+          triggeredExitRef.current[leg] = posKey;
+          onExitAll(leg);
+        }
+      }
+    };
+    checkAutoExit('CE', ceOpenPos, liveCeLtp);
+    checkAutoExit('PE', peOpenPos, livePeLtp);
 
     return () => {
       cancelled = true;
