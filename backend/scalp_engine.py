@@ -118,29 +118,16 @@ class ScalpService:
             raise RuntimeError(exec_res.get("error"))
         fill_px = float(exec_res["fill_price"])
         now_ts = int(time.time())
-        open_pos = self._get_open_pos(u, opt)
         with get_db() as conn:
-            if open_pos:
-                old_qty = int(open_pos["quantity"])
-                old_avg = float(open_pos["avg_entry_price"])
-                new_qty = old_qty + qty_add
-                new_avg = round(((old_avg * old_qty) + (fill_px * qty_add)) / new_qty, 2)
-                new_lots = int(open_pos["lots"]) + lots_add
-                new_sl = float(sl_price) if sl_price and sl_price > 0 else float(open_pos.get("sl_price") or 0.0)
-                conn.execute(
-                    "UPDATE scalp_positions SET lots = ?, quantity = ?, avg_entry_price = ?, sl_price = ? WHERE id = ?",
-                    (new_lots, new_qty, new_avg, new_sl, open_pos["id"])
-                )
-            else:
-                conn.execute("""
-                    INSERT INTO scalp_positions (
-                        underlying, option_type, expiry_code, strike, trading_symbol, exchange_segment, token,
-                        trade_mode, lots, quantity, avg_entry_price, sl_price, realized_pnl, status, entry_ts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'OPEN', ?)
-                """, (
-                    u, opt, exp_code, strike, inst.trading_symbol, inst.exchange_segment, str(inst.token),
-                    t_mode, lots_add, qty_add, fill_px, float(sl_price or 0.0), now_ts
-                ))
+            conn.execute("""
+                INSERT INTO scalp_positions (
+                    underlying, option_type, expiry_code, strike, trading_symbol, exchange_segment, token,
+                    trade_mode, lots, quantity, avg_entry_price, sl_price, realized_pnl, status, entry_ts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'OPEN', ?)
+            """, (
+                u, opt, exp_code, strike, inst.trading_symbol, inst.exchange_segment, str(inst.token),
+                t_mode, lots_add, qty_add, fill_px, float(sl_price or 0.0), now_ts
+            ))
             conn.commit()
         return self.get_state(u)
 
@@ -148,56 +135,74 @@ class ScalpService:
         from backend.instrument_master import InstrumentMaster
         u = underlying.upper() if underlying.upper() in ("NIFTY", "SENSEX") else "NIFTY"
         opt = "PE" if str(option_type).upper() == "PE" else "CE"
-        open_pos = self._get_open_pos(u, opt)
-        if not open_pos:
+        with get_db() as conn:
+            open_rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM scalp_positions WHERE underlying = ? AND option_type = ? AND status = 'OPEN' ORDER BY id ASC",
+                (u, opt)
+            ).fetchall()]
+        if not open_rows:
             raise ValueError(f"No open {u} {opt} scalp position to exit.")
 
-        open_lots = int(open_pos["lots"])
-        open_qty = int(open_pos["quantity"])
-        lot_size = max(1, open_qty // max(1, open_lots))
-        sell_lots = open_lots if exit_all else min(open_lots, max(1, int(lots or 1)))
-        sell_qty = open_qty if sell_lots >= open_lots else (sell_lots * lot_size)
+        total_open_lots = sum(int(r["lots"]) for r in open_rows)
+        total_open_qty = sum(int(r["quantity"]) for r in open_rows)
+        first_pos = open_rows[0]
+        lot_size = max(1, int(first_pos["quantity"]) // max(1, int(first_pos["lots"])))
+        sell_lots = total_open_lots if exit_all else min(total_open_lots, max(1, int(lots or 1)))
+        sell_qty = total_open_qty if sell_lots >= total_open_lots else (sell_lots * lot_size)
 
-        inst = InstrumentMaster.get_instance().resolve_option(float(open_pos["strike"]), opt, open_pos["expiry_code"], underlying=u)
+        inst = InstrumentMaster.get_instance().resolve_option(float(first_pos["strike"]), opt, first_pos["expiry_code"], underlying=u)
         if not inst:
-            raise ValueError(f"Could not resolve {open_pos['trading_symbol']}")
+            raise ValueError(f"Could not resolve {first_pos['trading_symbol']}")
 
         snap = straddle_algo_service._live_ws_snapshot.get(u, {})
-        ltp = float(snap.get("ce_ltp" if opt == "CE" else "pe_ltp") or open_pos["avg_entry_price"])
+        ltp = float(snap.get("ce_ltp" if opt == "CE" else "pe_ltp") or first_pos["avg_entry_price"])
         exec_res = self._execute_single_leg(
-            u, inst, "SELL", sell_lots, sell_qty, open_pos["trade_mode"], ltp,
+            u, inst, "SELL", sell_lots, sell_qty, first_pos["trade_mode"], ltp,
             f"Scalp SELL {'ALL' if exit_all else f'-{sell_lots}L'} {inst.trading_symbol} @ ₹{ltp:.2f}", is_exit=True, user_id=user_id
         )
         if not exec_res.get("ok"):
             raise RuntimeError(exec_res.get("error"))
         fill_px = float(exec_res["fill_price"])
-        pnl_delta = round((fill_px - float(open_pos["avg_entry_price"])) * sell_qty, 2)
-        new_realized = round(float(open_pos.get("realized_pnl") or 0.0) + pnl_delta, 2)
-        rem_lots = open_lots - sell_lots
-        rem_qty = open_qty - sell_qty
+        now_ts = int(time.time())
+        rem_to_sell = sell_lots
 
         with get_db() as conn:
-            if rem_lots <= 0 or rem_qty <= 0:
-                conn.execute(
-                    "UPDATE scalp_positions SET lots = 0, quantity = 0, realized_pnl = ?, status = 'CLOSED', exit_ts = ?, exit_price = ? WHERE id = ?",
-                    (new_realized, int(time.time()), fill_px, open_pos["id"])
-                )
-            else:
-                conn.execute(
-                    "UPDATE scalp_positions SET lots = ?, quantity = ?, realized_pnl = ? WHERE id = ?",
-                    (rem_lots, rem_qty, new_realized, open_pos["id"])
-                )
+            for row in open_rows:
+                if rem_to_sell <= 0:
+                    break
+                r_lots = int(row["lots"])
+                r_qty = int(row["quantity"])
+                r_lot_size = max(1, r_qty // max(1, r_lots))
+                close_lots = min(r_lots, rem_to_sell)
+                close_qty = r_qty if close_lots >= r_lots else (close_lots * r_lot_size)
+                pnl_delta = round((fill_px - float(row["avg_entry_price"])) * close_qty, 2)
+                new_realized = round(float(row.get("realized_pnl") or 0.0) + pnl_delta, 2)
+                rem_to_sell -= close_lots
+
+                if close_lots >= r_lots:
+                    # Preserve original lots and quantity on closed row
+                    conn.execute(
+                        "UPDATE scalp_positions SET realized_pnl = ?, status = 'CLOSED', exit_ts = ?, exit_price = ? WHERE id = ?",
+                        (new_realized, now_ts, fill_px, row["id"])
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE scalp_positions SET lots = ?, quantity = ?, realized_pnl = ? WHERE id = ?",
+                        (r_lots - close_lots, r_qty - close_qty, new_realized, row["id"])
+                    )
             conn.commit()
         return self.get_state(u)
 
     def set_sl(self, underlying: str, option_type: str, sl_price: float) -> Dict[str, Any]:
         u = underlying.upper() if underlying.upper() in ("NIFTY", "SENSEX") else "NIFTY"
         opt = "PE" if str(option_type).upper() == "PE" else "CE"
-        open_pos = self._get_open_pos(u, opt)
-        if not open_pos:
-            raise ValueError(f"No open {u} {opt} scalp position.")
         with get_db() as conn:
-            conn.execute("UPDATE scalp_positions SET sl_price = ? WHERE id = ?", (max(0.0, float(sl_price or 0.0)), open_pos["id"]))
+            cur = conn.execute(
+                "UPDATE scalp_positions SET sl_price = ? WHERE underlying = ? AND option_type = ? AND status = 'OPEN'",
+                (max(0.0, float(sl_price or 0.0)), u, opt)
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"No open {u} {opt} scalp position.")
             conn.commit()
         return self.get_state(u)
 
@@ -224,8 +229,24 @@ class ScalpService:
                 (u, day_start_ts)
             ).fetchall()]
         snap = straddle_algo_service._live_ws_snapshot.get(u, {})
-        ce_open = next((r for r in rows if r["option_type"] == "CE" and r["status"] == "OPEN"), None)
-        pe_open = next((r for r in rows if r["option_type"] == "PE" and r["status"] == "OPEN"), None)
+
+        def _agg_open(opt_type: str):
+            open_list = [r for r in rows if r["option_type"] == opt_type and r["status"] == "OPEN"]
+            if not open_list:
+                return None
+            tot_lots = sum(int(r["lots"]) for r in open_list)
+            tot_qty = sum(int(r["quantity"]) for r in open_list)
+            w_avg = round(sum(float(r["avg_entry_price"]) * int(r["quantity"]) for r in open_list) / max(1, tot_qty), 2)
+            sl_vals = [float(r.get("sl_price") or 0.0) for r in open_list if float(r.get("sl_price") or 0.0) > 0]
+            agg = dict(open_list[0])
+            agg["lots"] = tot_lots
+            agg["quantity"] = tot_qty
+            agg["avg_entry_price"] = w_avg
+            agg["sl_price"] = sl_vals[0] if sl_vals else 0.0
+            return agg
+
+        ce_open = _agg_open("CE")
+        pe_open = _agg_open("PE")
         realized = sum(float(r.get("realized_pnl") or 0.0) for r in rows)
         unrealized = 0.0
         for pos, key in ((ce_open, "ce_ltp"), (pe_open, "pe_ltp")):
