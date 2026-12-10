@@ -339,10 +339,10 @@ export default function TradingViewSplitOptionChart({
         } catch {}
       }
 
-      // 2. SL OrderLine (red, draggable; defaults to 15% below entry if not set)
+      // 2. SL OrderLine (red, draggable; defaults to 12 points below entry if not set)
       const backendSl = Number(openPos?.sl_price || 0);
       if (backendSl > 0) slPricesRef.current[leg] = backendSl;
-      else if (!slPricesRef.current[leg]) slPricesRef.current[leg] = Number((entryPx * 0.85).toFixed(2));
+      else if (!slPricesRef.current[leg]) slPricesRef.current[leg] = Math.max(0.05, Number((entryPx - 12).toFixed(2)));
       const slPx = slPricesRef.current[leg];
 
       if (slPx > 0) {
