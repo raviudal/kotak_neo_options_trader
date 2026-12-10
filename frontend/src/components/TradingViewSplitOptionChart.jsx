@@ -39,7 +39,12 @@ export default function TradingViewSplitOptionChart({
   });
   const slPricesRef = useRef({ CE: null, PE: null });
   const targetPricesRef = useRef({ CE: null, PE: null });
+  const cancelledRef = useRef({ CE: { sl: false, tgt: false }, PE: { sl: false, tgt: false } });
   const triggeredExitRef = useRef({ CE: null, PE: null });
+  const onExitAllRef = useRef(onExitAll);
+  const onSetSlRef = useRef(onSetSl);
+  onExitAllRef.current = onExitAll;
+  onSetSlRef.current = onSetSl;
 
   useEffect(() => {
     ceCandlesRef.current = Array.isArray(ceCandles) ? ceCandles : [];
@@ -295,6 +300,7 @@ export default function TradingViewSplitOptionChart({
         clearLine('tgt');
         slPricesRef.current[leg] = null;
         targetPricesRef.current[leg] = null;
+        cancelledRef.current[leg] = { sl: false, tgt: false };
         triggeredExitRef.current[leg] = null;
         return;
       }
@@ -313,7 +319,7 @@ export default function TradingViewSplitOptionChart({
           if (!cancelled && line) {
             store.pos = line;
             line.onClose(() => {
-              if (onExitAll) onExitAll(leg);
+              if (onExitAllRef.current) onExitAllRef.current(leg);
             });
           } else if (line) {
             try { line.remove(); } catch {}
@@ -341,11 +347,15 @@ export default function TradingViewSplitOptionChart({
         } catch {}
       }
 
-      // 2. SL OrderLine (red, draggable; defaults to 10% below entry if not set)
+      // 2. SL OrderLine (red, draggable; defaults to 10% below entry if not set and not cancelled)
       const backendSl = Number(openPos?.sl_price || 0);
-      if (backendSl > 0) slPricesRef.current[leg] = backendSl;
-      else if (!slPricesRef.current[leg]) slPricesRef.current[leg] = Number((entryPx * 0.90).toFixed(2));
-      const slPx = slPricesRef.current[leg];
+      if (backendSl > 0) {
+        slPricesRef.current[leg] = backendSl;
+        cancelledRef.current[leg].sl = false;
+      } else if (!slPricesRef.current[leg] && !cancelledRef.current[leg].sl) {
+        slPricesRef.current[leg] = Number((entryPx * 0.90).toFixed(2));
+      }
+      const slPx = cancelledRef.current[leg].sl ? 0 : slPricesRef.current[leg];
 
       if (slPx > 0) {
         if (!store.sl && !creating.sl) {
@@ -360,14 +370,15 @@ export default function TradingViewSplitOptionChart({
                     const newSl = Number(line.getPrice().toFixed(2));
                     if (newSl > 0) {
                       slPricesRef.current[leg] = newSl;
-                      if (onSetSl) onSetSl(leg, newSl);
+                      if (onSetSlRef.current) onSetSlRef.current(leg, newSl);
                     }
                   } catch {}
                 })
                 .onCancel(() => {
+                  cancelledRef.current[leg].sl = true;
                   slPricesRef.current[leg] = null;
                   clearLine('sl');
-                  if (onSetSl) onSetSl(leg, 0);
+                  if (onSetSlRef.current) onSetSlRef.current(leg, 0);
                 });
             } else if (line) {
               try { line.remove(); } catch {}
@@ -399,11 +410,15 @@ export default function TradingViewSplitOptionChart({
         clearLine('sl');
       }
 
-      // 3. Target OrderLine (amber/gold, draggable; defaults to +20% above entry)
+      // 3. Target OrderLine (amber/gold, draggable; defaults to +20% above entry if not cancelled)
       const backendTgt = Number(openPos?.target_price || 0);
-      if (backendTgt > 0) targetPricesRef.current[leg] = backendTgt;
-      else if (!targetPricesRef.current[leg]) targetPricesRef.current[leg] = Number((entryPx * 1.20).toFixed(2));
-      const tgtPx = targetPricesRef.current[leg];
+      if (backendTgt > 0) {
+        targetPricesRef.current[leg] = backendTgt;
+        cancelledRef.current[leg].tgt = false;
+      } else if (!targetPricesRef.current[leg] && !cancelledRef.current[leg].tgt) {
+        targetPricesRef.current[leg] = Number((entryPx * 1.20).toFixed(2));
+      }
+      const tgtPx = cancelledRef.current[leg].tgt ? 0 : targetPricesRef.current[leg];
 
       if (tgtPx > 0) {
         if (!store.tgt && !creating.tgt) {
@@ -420,6 +435,7 @@ export default function TradingViewSplitOptionChart({
                   } catch {}
                 })
                 .onCancel(() => {
+                  cancelledRef.current[leg].tgt = true;
                   targetPricesRef.current[leg] = null;
                   clearLine('tgt');
                 });
