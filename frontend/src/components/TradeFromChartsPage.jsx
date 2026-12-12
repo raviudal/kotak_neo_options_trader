@@ -48,11 +48,10 @@ export default function TradeFromChartsPage({ onBack }) {
   const [rightPanel, setRightPanel] = useState('OC'); // 'OC' | 'POSITIONS' | 'ORDERS'
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  // Candles & positions
+  // Candles & positions (backed by Straddle Scalper API for Paper & Real orders)
   const [candles, setCandles] = useState([]);
-  const [positions, setPositions] = useState([]); // Paper/Real positions for this page
-  const [orders, setOrders] = useState([]);
-  const [realizedPnl, setRealizedPnl] = useState(0);
+  const [scalpState, setScalpState] = useState(null);
+  const [actionLoading, setActionLoading] = useState(false);
 
   // TradingView widget refs
   const tvContainerRef = useRef(null);
@@ -66,6 +65,7 @@ export default function TradeFromChartsPage({ onBack }) {
   const tgtLineRef = useRef(null);
   const slPriceRef = useRef(null);
   const tgtPriceRef = useRef(null);
+  const triggeredExitRef = useRef(null);
 
   useEffect(() => {
     candlesRef.current = candles;
@@ -298,52 +298,81 @@ export default function TradeFromChartsPage({ onBack }) {
     };
   }, [activeChart.symbol, timeframe, underlying]);
 
-  // Place Paper/Real Buy or Sell order
-  const handlePlaceOrder = (side) => {
-    const px = Number(activeChart.ltp || 0);
-    if (px <= 0) return;
-    const lotSize = underlying === 'SENSEX' ? 20 : 65;
-    const qty = lots * lotSize;
-    const newPos = {
-      id: Date.now(),
-      symbol: activeChart.symbol,
-      side,
-      lots,
-      qty,
-      entryPrice: px,
-      slPrice: side === 'BUY' ? Number((px * 0.90).toFixed(2)) : Number((px * 1.10).toFixed(2)),
-      tgtPrice: side === 'BUY' ? Number((px * 1.20).toFixed(2)) : Number((px * 0.80).toFixed(2)),
-      mode: tradeMode,
-      time: new Date().toLocaleTimeString('en-IN', { hour12: false }),
-      status: 'OPEN',
-    };
-    setPositions((prev) => [newPos, ...prev]);
-    setOrders((prev) => [{ ...newPos, action: side }, ...prev]);
+  // Poll backend scalp state (Paper & Real positions + orders)
+  const fetchScalpState = useCallback(async () => {
+    try {
+      const res = await api.getScalpState(underlying);
+      if (res && res.status === 'success') setScalpState(res);
+    } catch {}
+  }, [underlying]);
+
+  useEffect(() => {
+    fetchScalpState();
+    const id = setInterval(fetchScalpState, 3000);
+    return () => clearInterval(id);
+  }, [fetchScalpState]);
+
+  // Place Paper/Real Buy or Sell order via backend scalp API (same as StraddlePage)
+  const handlePlaceOrder = async (side) => {
+    if (activeChart.kind !== 'OPTION') return;
+    setActionLoading(true);
+    try {
+      const opt = activeChart.optionType === 'PE' ? 'PE' : 'CE';
+      if (side === 'BUY') {
+        const res = await api.scalpBuy({
+          underlying,
+          option_type: opt,
+          lots,
+          sl_price: 0,
+          expiry_code: selectedExpiry || undefined,
+          strike_offset: 0,
+        });
+        setScalpState(res);
+      } else {
+        const res = await api.scalpSell({
+          underlying,
+          option_type: opt,
+          lots,
+          exit_all: false,
+        });
+        setScalpState(res);
+      }
+    } catch {}
+    setActionLoading(false);
   };
 
-  const handleClosePosition = useCallback((posId) => {
-    setPositions((prev) => {
-      const target = prev.find((p) => p.id === posId);
-      if (!target) return prev;
-      const exitPx = Number(activeChart.ltp || target.entryPrice);
-      const pnl = target.side === 'BUY'
-        ? (exitPx - target.entryPrice) * target.qty
-        : (target.entryPrice - exitPx) * target.qty;
-      setRealizedPnl((r) => r + pnl);
-      setOrders((o) => [{ ...target, action: target.side === 'BUY' ? 'SELL' : 'BUY', exitPrice: exitPx, pnl, status: 'CLOSED' }, ...o]);
-      return prev.filter((p) => p.id !== posId);
-    });
-  }, [activeChart.ltp]);
+  const handleClosePosition = useCallback(async (optType) => {
+    setActionLoading(true);
+    try {
+      const res = await api.scalpSell({
+        underlying,
+        option_type: optType || (activeChart.optionType === 'PE' ? 'PE' : 'CE'),
+        lots: 1,
+        exit_all: true,
+      });
+      setScalpState(res);
+    } catch {}
+    setActionLoading(false);
+  }, [underlying, activeChart.optionType]);
 
-  // Compute live Open MTM
-  const openMtm = positions.reduce((acc, p) => {
-    const cur = p.symbol === activeChart.symbol && activeChart.ltp > 0 ? activeChart.ltp : p.entryPrice;
-    const pnl = p.side === 'BUY' ? (cur - p.entryPrice) * p.qty : (p.entryPrice - cur) * p.qty;
-    return acc + pnl;
-  }, 0);
+  const handleSetSl = useCallback(async (optType, newSl) => {
+    try {
+      const res = await api.scalpSetSl({
+        underlying,
+        option_type: optType,
+        sl_price: newSl,
+      });
+      setScalpState(res);
+    } catch {}
+  }, [underlying]);
+
+  const positions = [scalpState?.ce_open, scalpState?.pe_open].filter(Boolean);
+  const orders = scalpState?.today_trades || [];
+  const realizedPnl = Number(scalpState?.pnl_summary?.realized || 0);
+  const openMtm = Number(scalpState?.pnl_summary?.unrealized || 0);
   const totalPnl = realizedPnl + openMtm;
 
-  // Sync TV native PositionLine & OrderLines for active symbol
+  // Sync TV native PositionLine & draggable SL/Target OrderLines for active option
   useEffect(() => {
     const widget = tvWidgetRef.current;
     if (!tvReady || !widget) return;
@@ -351,7 +380,11 @@ export default function TradeFromChartsPage({ onBack }) {
     try { chart = widget.activeChart(); } catch { return; }
     if (!chart) return;
 
-    const activePos = positions.find((p) => p.symbol === activeChart.symbol);
+    const leg = activeChart.optionType === 'PE' ? 'PE' : 'CE';
+    const activePos = activeChart.kind === 'OPTION'
+      ? (leg === 'PE' ? scalpState?.pe_open : scalpState?.ce_open)
+      : null;
+
     const clearAll = () => {
       [posLineRef, slLineRef, tgtLineRef].forEach((ref) => {
         if (ref.current) {
@@ -359,6 +392,9 @@ export default function TradeFromChartsPage({ onBack }) {
           ref.current = null;
         }
       });
+      slPriceRef.current = null;
+      tgtPriceRef.current = null;
+      triggeredExitRef.current = null;
     };
 
     if (!activePos) {
@@ -366,29 +402,106 @@ export default function TradeFromChartsPage({ onBack }) {
       return;
     }
 
-    const curPx = Number(activeChart.ltp || activePos.entryPrice);
-    const pnl = activePos.side === 'BUY'
-      ? (curPx - activePos.entryPrice) * activePos.qty
-      : (activePos.entryPrice - curPx) * activePos.qty;
+    const entryPx = Number(activePos.avg_entry_price ?? activePos.entry_price ?? 0);
+    const qty = Number(activePos.quantity || 0);
+    if (entryPx <= 0 || qty <= 0) {
+      clearAll();
+      return;
+    }
+
+    const curPx = Number(activeChart.ltp || entryPx);
+    const pnl = (curPx - entryPx) * qty;
     const color = pnl >= 0 ? '#10b981' : '#f43f5e';
 
     const sync = async () => {
       if (!posLineRef.current) {
         const line = await Promise.resolve(chart.createPositionLine());
         posLineRef.current = line;
-        line.onClose(() => handleClosePosition(activePos.id));
+        line.onClose(() => handleClosePosition(leg));
       }
       posLineRef.current
-        .setPrice(activePos.entryPrice)
+        .setPrice(entryPx)
         .setQuantity(`${activePos.lots}L`)
         .setText(`${pnl >= 0 ? '+' : '-'}₹${Math.abs(pnl).toFixed(2)}`)
         .setLineColor(color)
         .setBodyBorderColor(color)
         .setBodyTextColor(color)
         .setQuantityBackgroundColor(color);
+
+      // SL OrderLine (10% default, draggable)
+      const backendSl = Number(activePos.sl_price || 0);
+      if (backendSl > 0) slPriceRef.current = backendSl;
+      else if (!slPriceRef.current) slPriceRef.current = Number((entryPx * 0.90).toFixed(2));
+      const slPx = slPriceRef.current;
+
+      if (slPx > 0) {
+        if (!slLineRef.current) {
+          const line = await Promise.resolve(chart.createOrderLine());
+          slLineRef.current = line;
+          line
+            .onMove(() => {
+              const newSl = Number(line.getPrice().toFixed(2));
+              if (newSl > 0) {
+                slPriceRef.current = newSl;
+                handleSetSl(leg, newSl);
+              }
+            })
+            .onCancel(() => {
+              slPriceRef.current = null;
+              try { slLineRef.current.remove(); } catch {}
+              slLineRef.current = null;
+              handleSetSl(leg, 0);
+            });
+        }
+        slLineRef.current
+          .setPrice(slPx)
+          .setQuantity('SL')
+          .setText(`SL ₹${slPx.toFixed(1)}`)
+          .setLineColor('#f43f5e')
+          .setBodyBorderColor('#f43f5e')
+          .setBodyTextColor('#f43f5e')
+          .setQuantityBackgroundColor('#f43f5e');
+      }
+
+      // Target OrderLine (20% default, draggable)
+      if (!tgtPriceRef.current) tgtPriceRef.current = Number((entryPx * 1.20).toFixed(2));
+      const tgtPx = tgtPriceRef.current;
+      if (tgtPx > 0) {
+        if (!tgtLineRef.current) {
+          const line = await Promise.resolve(chart.createOrderLine());
+          tgtLineRef.current = line;
+          line
+            .onMove(() => {
+              const newTgt = Number(line.getPrice().toFixed(2));
+              if (newTgt > 0) tgtPriceRef.current = newTgt;
+            })
+            .onCancel(() => {
+              tgtPriceRef.current = null;
+              try { tgtLineRef.current.remove(); } catch {}
+              tgtLineRef.current = null;
+            });
+        }
+        tgtLineRef.current
+          .setPrice(tgtPx)
+          .setQuantity('TGT')
+          .setText(`TGT ₹${tgtPx.toFixed(1)}`)
+          .setLineColor('#d97706')
+          .setBodyBorderColor('#d97706')
+          .setBodyTextColor('#d97706')
+          .setQuantityBackgroundColor('#d97706');
+      }
+
+      // Auto-execute SL / Target on live tick
+      if (curPx > 0 && ((slPx > 0 && curPx <= slPx) || (tgtPx > 0 && curPx >= tgtPx))) {
+        const key = `${activePos.id || entryPx}_${qty}`;
+        if (triggeredExitRef.current !== key) {
+          triggeredExitRef.current = key;
+          handleClosePosition(leg);
+        }
+      }
     };
     sync().catch(() => {});
-  }, [tvReady, positions, activeChart.symbol, activeChart.ltp, handleClosePosition]);
+  }, [tvReady, scalpState, activeChart.kind, activeChart.optionType, activeChart.ltp, handleClosePosition, handleSetSl]);
 
   const activeSpot = spots[underlying]?.ltp || 0;
 
@@ -636,21 +749,23 @@ export default function TradeFromChartsPage({ onBack }) {
               <div className="flex-1 overflow-y-auto p-3 space-y-2">
                 <div className="text-xs font-black text-slate-300 uppercase">Open Positions ({positions.length})</div>
                 {positions.length === 0 ? (
-                  <div className="text-xs text-slate-500 py-8 text-center">No open positions. Click Buy or Sell to trade.</div>
+                  <div className="text-xs text-slate-500 py-8 text-center">No open positions. Click Buy to trade.</div>
                 ) : positions.map((p) => {
-                  const cur = p.symbol === activeChart.symbol && activeChart.ltp > 0 ? activeChart.ltp : p.entryPrice;
-                  const pnl = p.side === 'BUY' ? (cur - p.entryPrice) * p.qty : (p.entryPrice - cur) * p.qty;
+                  const entryPx = Number(p.avg_entry_price || 0);
+                  const qty = Number(p.quantity || 0);
+                  const cur = p.trading_symbol === activeChart.symbol && activeChart.ltp > 0 ? activeChart.ltp : entryPx;
+                  const pnl = (cur - entryPx) * qty;
                   return (
                     <div key={p.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1 text-xs font-mono">
                       <div className="flex items-center justify-between">
-                        <span className="font-black text-white">{p.symbol}</span>
+                        <span className="font-black text-white">{p.trading_symbol}</span>
                         <span className={`font-black ${pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                           {pnl >= 0 ? '+' : ''}₹{pnl.toFixed(2)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>{p.side} {p.lots}L ({p.qty}) @ ₹{p.entryPrice.toFixed(2)}</span>
-                        <button type="button" onClick={() => handleClosePosition(p.id)} className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold cursor-pointer">
+                        <span>{p.lots}L ({qty}) @ ₹{entryPx.toFixed(2)} • {p.trade_mode}</span>
+                        <button type="button" disabled={actionLoading} onClick={() => handleClosePosition(p.option_type)} className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold cursor-pointer">
                           Exit
                         </button>
                       </div>
@@ -668,8 +783,8 @@ export default function TradeFromChartsPage({ onBack }) {
                 ) : orders.map((o, i) => (
                   <div key={`${o.id}-${i}`} className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono flex items-center justify-between">
                     <div>
-                      <div className="font-bold text-white">{o.action} {o.symbol}</div>
-                      <div className="text-slate-400">{o.lots}L @ ₹{(o.exitPrice || o.entryPrice).toFixed(2)} • {o.mode}</div>
+                      <div className="font-bold text-white">{o.trading_symbol}</div>
+                      <div className="text-slate-400">{o.lots}L @ ₹{Number(o.exit_price || o.avg_entry_price || 0).toFixed(2)} • {o.trade_mode}</div>
                     </div>
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{o.status}</span>
                   </div>
