@@ -11,6 +11,7 @@ import OptionChain from './components/OptionChain';
 import OrderBookModal from './components/OrderBookModal';
 import ServerInfoModal from './components/ServerInfoModal';
 import StraddleAlgoPage from './components/StraddleAlgoPage';
+import TradeFromChartsPage from './components/TradeFromChartsPage';
 import { MarketWebSocket } from './services/websocket';
 import { api } from './services/api';
 import { AlertTriangle, Table, Layers, Activity, Lock, BookOpen, Shield, Zap } from 'lucide-react';
@@ -71,14 +72,18 @@ export default function App() {
   // Terminal Mode: 'HEDGED' (Strategy Builder) | 'NAKED' (Single Option with instant SL)
   const [tradingTab, setTradingTab] = useState('HEDGED');
 
-  // Top-level Page Router ('TERMINAL' | 'STRADDLE_ALGO') via URL hash
-  const [activePage, setActivePage] = useState(() => (
-    typeof window !== 'undefined' && window.location.hash === '#/straddle-algo' ? 'STRADDLE_ALGO' : 'TERMINAL'
-  ));
+  // Top-level Page Router ('TERMINAL' | 'STRADDLE_ALGO' | 'TRADE_FROM_CHARTS') via URL hash
+  const getHashPage = () => {
+    if (typeof window === 'undefined') return 'TERMINAL';
+    if (window.location.hash === '#/straddle-algo') return 'STRADDLE_ALGO';
+    if (window.location.hash === '#/trade-from-charts') return 'TRADE_FROM_CHARTS';
+    return 'TERMINAL';
+  };
+  const [activePage, setActivePage] = useState(getHashPage);
 
   useEffect(() => {
     const onHashChange = () => {
-      setActivePage(window.location.hash === '#/straddle-algo' ? 'STRADDLE_ALGO' : 'TERMINAL');
+      setActivePage(getHashPage());
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -87,7 +92,9 @@ export default function App() {
   const navigateToPage = (page) => {
     setActivePage(page);
     if (typeof window !== 'undefined') {
-      window.location.hash = page === 'STRADDLE_ALGO' ? '#/straddle-algo' : '';
+      if (page === 'STRADDLE_ALGO') window.location.hash = '#/straddle-algo';
+      else if (page === 'TRADE_FROM_CHARTS') window.location.hash = '#/trade-from-charts';
+      else window.location.hash = '';
     }
   };
 
@@ -236,6 +243,15 @@ export default function App() {
       </button>
     </div>
   ) : null;
+
+  if (activePage === 'TRADE_FROM_CHARTS') {
+    return (
+      <>
+        {updateBanner}
+        <TradeFromChartsPage onBack={() => navigateToPage('TERMINAL')} />
+      </>
+    );
+  }
 
   if (activePage === 'STRADDLE_ALGO') {
     return (
