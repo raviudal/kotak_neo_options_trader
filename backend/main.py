@@ -952,11 +952,7 @@ def get_tfc_candles(
             return {"status": "success", "candles": res.get("candles") or []}
 
         master = InstrumentMaster.get_instance()
-        exp_code = expiry_code
-        if not exp_code:
-            exps = master.get_sorted_expiries(u)
-            exp_code = exps[0]["expiry_code"] if exps else ""
-        inst = master.resolve_option(float(strike), opt, exp_code, underlying=u)
+        inst = master.resolve_option(float(strike), opt, expiry_code or None, underlying=u)
         if not inst:
             return {"status": "error", "message": f"Token not found in InstrumentMaster for {u} {strike} {opt}", "candles": []}
 
