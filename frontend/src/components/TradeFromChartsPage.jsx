@@ -524,8 +524,8 @@ export default function TradeFromChartsPage({ onBack }) {
           .setQuantityBackgroundColor('#d97706');
       }
 
-      // Auto-execute SL / Target on live tick
-      if (curPx > 0 && ((slPx > 0 && curPx <= slPx) || (tgtPx > 0 && curPx >= tgtPx))) {
+      // Auto-execute SL / Target on live tick (only when price actually moves away from entry)
+      if (curPx > 0 && curPx !== entryPx && ((slPx > 0 && curPx <= slPx) || (tgtPx > 0 && curPx >= tgtPx))) {
         const key = `${activePos.id || entryPx}_${qty}`;
         if (triggeredExitRef.current !== key) {
           triggeredExitRef.current = key;
@@ -593,8 +593,8 @@ export default function TradeFromChartsPage({ onBack }) {
                 type="button"
                 onClick={async () => {
                   setTradeMode(m);
-                  try { await api.setStraddleMode(m); } catch {}
-                  addLog('MODE_SWITCH', `Switched to ${m} mode`);
+                  try { await api.setStraddleMode(underlying, m); } catch {}
+                  addLog('MODE_SWITCH', `Switched ${underlying} to ${m} mode`);
                 }}
                 className={`px-2.5 py-1 rounded-md cursor-pointer ${
                   tradeMode === m ? (m === 'REAL' ? 'bg-rose-600 text-white' : 'bg-blue-600 text-white') : 'text-slate-400'
