@@ -520,7 +520,7 @@ export default function TradeFromChartsPage({ onBack }) {
   const activeSpot = spots[underlying]?.ltp || 0;
 
   return (
-    <div className="min-h-screen bg-[#0b0e14] text-slate-100 flex flex-col select-none">
+    <div className="h-screen overflow-hidden bg-[#0b0e14] text-slate-100 flex flex-col select-none">
       {/* TOP HEADER BAR */}
       <header className="h-12 bg-[#131722] border-b border-slate-800 px-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -656,7 +656,7 @@ export default function TradeFromChartsPage({ onBack }) {
           </div>
 
           {/* TradingView Advanced Chart Container */}
-          <div ref={tvContainerRef} className="flex-1 w-full min-h-[540px]" />
+          <div ref={tvContainerRef} className="flex-1 w-full min-h-0" />
         </div>
 
         {/* RIGHT: OPTION CHAIN / POSITIONS / ORDERS PANEL */}
