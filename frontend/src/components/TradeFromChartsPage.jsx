@@ -204,10 +204,12 @@ export default function TradeFromChartsPage({ onBack }) {
     try { sub(nextBar); } catch {}
   }, [activeChart.ltp, timeframe]);
 
-  // Initialize TradingView Advanced Charting Library
+  const hasCandles = candles.length > 0;
+
+  // Initialize TradingView Advanced Charting Library once candles are loaded
   useEffect(() => {
     const container = tvContainerRef.current;
-    if (!container || !window.TradingView || !window.TradingView.widget) return;
+    if (!container || !hasCandles || !window.TradingView || !window.TradingView.widget) return;
     setTvReady(false);
 
     const symName = activeChart.symbol || underlying;
@@ -308,7 +310,7 @@ export default function TradeFromChartsPage({ onBack }) {
       try { widget.remove(); } catch {}
       tvWidgetRef.current = null;
     };
-  }, [activeChart.symbol, timeframe, underlying]);
+  }, [activeChart.symbol, timeframe, underlying, hasCandles]);
 
   // Poll backend scalp state (Paper & Real positions + orders)
   const fetchScalpState = useCallback(async () => {
