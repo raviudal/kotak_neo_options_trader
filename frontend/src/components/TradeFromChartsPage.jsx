@@ -98,9 +98,9 @@ export default function TradeFromChartsPage({ onBack }) {
   // Poll live option chain & spot prices every 2s
   const fetchOptionChain = useCallback(async () => {
     try {
-      const res = await api.getOptionChain(underlying, selectedExpiry || undefined);
-      if (res && res.status === 'success') {
-        const spotVal = Number(res.spot || res.live_spot || 0);
+      const res = await api.getOptionChain(selectedExpiry || undefined, underlying, 15);
+      if (res && Array.isArray(res.chain)) {
+        const spotVal = Number(res.spot_price || res.spot || res.live_spot || 0);
         setSpots((prev) => ({
           ...prev,
           [underlying]: {
@@ -109,23 +109,21 @@ export default function TradeFromChartsPage({ onBack }) {
             pct: Number(res.spot_pct || 0),
           },
         }));
-        if (Array.isArray(res.chain)) {
-          setOptionChain(res.chain);
-          // Initialize activeChart to ATM CE if not yet set
-          setActiveChart((prev) => {
-            if (prev.strike > 0 || prev.kind === 'INDEX') return prev;
-            const atmStrike = Number(res.atm_strike || 0);
-            const atmRow = res.chain.find((r) => Number(r.strike) === atmStrike) || res.chain[Math.floor(res.chain.length / 2)];
-            if (!atmRow) return prev;
-            return {
-              kind: 'OPTION',
-              symbol: atmRow.ce_symbol || `${underlying}${atmRow.strike}CE`,
-              strike: Number(atmRow.strike),
-              optionType: 'CE',
-              ltp: Number(atmRow.ce_ltp || 0),
-            };
-          });
-        }
+        setOptionChain(res.chain);
+        // Initialize activeChart to ATM CE if not yet set
+        setActiveChart((prev) => {
+          if (prev.strike > 0 || prev.kind === 'INDEX') return prev;
+          const atmStrike = Number(res.atm_strike || 0);
+          const atmRow = res.chain.find((r) => Number(r.strike) === atmStrike) || res.chain[Math.floor(res.chain.length / 2)];
+          if (!atmRow) return prev;
+          return {
+            kind: 'OPTION',
+            symbol: atmRow.ce_symbol || `${underlying}${atmRow.strike}CE`,
+            strike: Number(atmRow.strike),
+            optionType: 'CE',
+            ltp: Number(atmRow.ce_ltp || 0),
+          };
+        });
       }
     } catch {}
   }, [underlying, selectedExpiry]);
@@ -152,6 +150,11 @@ export default function TradeFromChartsPage({ onBack }) {
           list = Array.isArray(res.ce_candles) && res.ce_candles.length > 0 ? res.ce_candles : (res.candles || []);
         }
         setCandles(list);
+        if (list.length > 0 && tvWidgetRef.current) {
+          try {
+            tvWidgetRef.current.activeChart().resetData();
+          } catch {}
+        }
       } catch {}
     };
     loadCandles();
