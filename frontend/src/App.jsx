@@ -248,12 +248,7 @@ export default function App() {
     return (
       <>
         {updateBanner}
-        <TradeFromChartsPage
-          onBack={() => navigateToPage('TERMINAL')}
-          niftyData={niftyData}
-          sensexData={sensexData}
-          ltpCache={ltpCache}
-        />
+        <TradeFromChartsPage onBack={() => navigateToPage('TERMINAL')} />
       </>
     );
   }
@@ -290,6 +285,7 @@ export default function App() {
         tradingMode={tradingMode}
         onToggleTradingMode={() => handleSetTradingMode(tradingMode === 'LIVE' ? 'PAPER' : 'LIVE')}
         onOpenStraddleAlgo={() => navigateToPage('STRADDLE_ALGO')}
+        onOpenTradeFromCharts={() => navigateToPage('TRADE_FROM_CHARTS')}
         onOpenKotakModal={() => setKotakModalOpen(true)}
         onOpen2FAModal={() => setTwoFAModalOpen(true)}
         onOpenOrderBook={() => setOrderBookOpen(true)}

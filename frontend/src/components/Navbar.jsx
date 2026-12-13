@@ -10,6 +10,7 @@ export default function Navbar({
   tradingMode = 'LIVE',
   onToggleTradingMode,
   onOpenStraddleAlgo,
+  onOpenTradeFromCharts,
   onOpenKotakModal, 
   onOpen2FAModal, 
   onOpenOrderBook,
@@ -119,6 +120,19 @@ export default function Navbar({
               <BarChart2 className="w-3.5 h-3.5 text-purple-600" />
               <span className="sm:hidden">Algo</span>
               <span className="hidden sm:inline">Straddle Algo</span>
+            </button>
+          )}
+
+          {/* Trade from Charts Page Link */}
+          {onOpenTradeFromCharts && (
+            <button
+              onClick={onOpenTradeFromCharts}
+              title="Open Trade from Charts (Kotak Neo Replica)"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 shadow-sm transition-all text-xs font-bold cursor-pointer"
+            >
+              <BarChart2 className="w-3.5 h-3.5 text-blue-600" />
+              <span className="sm:hidden">Charts</span>
+              <span className="hidden sm:inline">Trade from Charts</span>
             </button>
           )}
 

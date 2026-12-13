@@ -5,7 +5,7 @@ import {
   ListOrdered,
   Briefcase,
   RefreshCw,
-  TrendingUp,
+  FileText,
   ChevronRight,
   ChevronLeft,
 } from 'lucide-react';
@@ -52,6 +52,14 @@ export default function TradeFromChartsPage({ onBack }) {
   const [candles, setCandles] = useState([]);
   const [scalpState, setScalpState] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [logs, setLogs] = useState([]);
+
+  const addLog = useCallback((action, detail) => {
+    setLogs((prev) => [
+      { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString('en-IN', { hour12: false }), action, detail },
+      ...prev.slice(0, 99),
+    ]);
+  }, []);
 
   // TradingView widget refs
   const tvContainerRef = useRef(null);
@@ -343,6 +351,7 @@ export default function TradeFromChartsPage({ onBack }) {
           strike_offset: 0,
         });
         setScalpState(res);
+        addLog(`BUY ${opt} (${tradeMode})`, `${activeChart.symbol} • ${lots}L @ ₹${Number(activeChart.ltp || 0).toFixed(2)}`);
       } else {
         const res = await api.scalpSell({
           underlying,
@@ -351,8 +360,11 @@ export default function TradeFromChartsPage({ onBack }) {
           exit_all: false,
         });
         setScalpState(res);
+        addLog(`SELL ${opt} (${tradeMode})`, `${activeChart.symbol} • -${lots}L @ ₹${Number(activeChart.ltp || 0).toFixed(2)}`);
       }
-    } catch {}
+    } catch (e) {
+      addLog('ORDER_ERROR', e?.message || `Failed ${side} ${activeChart.symbol}`);
+    }
     setActionLoading(false);
   };
 
@@ -366,7 +378,10 @@ export default function TradeFromChartsPage({ onBack }) {
         exit_all: true,
       });
       setScalpState(res);
-    } catch {}
+      addLog(`EXIT ${optType || 'LEG'} (${tradeMode})`, `${activeChart.symbol} exited @ ₹${Number(activeChart.ltp || 0).toFixed(2)}`);
+    } catch (e) {
+      addLog('EXIT_ERROR', e?.message || 'Exit failed');
+    }
     setActionLoading(false);
   }, [underlying, activeChart.optionType]);
 
@@ -378,7 +393,10 @@ export default function TradeFromChartsPage({ onBack }) {
         sl_price: newSl,
       });
       setScalpState(res);
-    } catch {}
+      addLog(`EXIT ${optType || 'LEG'} (${tradeMode})`, `${activeChart.symbol} exited @ ₹${Number(activeChart.ltp || 0).toFixed(2)}`);
+    } catch (e) {
+      addLog('EXIT_ERROR', e?.message || 'Exit failed');
+    }
   }, [underlying]);
 
   const positions = [scalpState?.ce_open, scalpState?.pe_open].filter(Boolean);
@@ -573,7 +591,11 @@ export default function TradeFromChartsPage({ onBack }) {
               <button
                 key={m}
                 type="button"
-                onClick={() => setTradeMode(m)}
+                onClick={async () => {
+                  setTradeMode(m);
+                  try { await api.setStraddleMode(m); } catch {}
+                  addLog('MODE_SWITCH', `Switched to ${m} mode`);
+                }}
                 className={`px-2.5 py-1 rounded-md cursor-pointer ${
                   tradeMode === m ? (m === 'REAL' ? 'bg-rose-600 text-white' : 'bg-blue-600 text-white') : 'text-slate-400'
                 }`}
@@ -808,6 +830,22 @@ export default function TradeFromChartsPage({ onBack }) {
                 ))}
               </div>
             )}
+            {rightPanel === 'LOGS' && (
+              <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                <div className="text-xs font-black text-slate-300 uppercase">Audit &amp; Activity Logs ({logs.length})</div>
+                {logs.length === 0 ? (
+                  <div className="text-xs text-slate-500 py-8 text-center">No activity logged yet.</div>
+                ) : logs.map((l) => (
+                  <div key={l.id} className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono space-y-0.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-black text-blue-400">{l.action}</span>
+                      <span className="text-slate-500">{l.time}</span>
+                    </div>
+                    <div className="text-slate-300">{l.detail}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </aside>
         )}
 
@@ -825,6 +863,7 @@ export default function TradeFromChartsPage({ onBack }) {
             { id: 'OC', label: 'Option Chain', icon: Layers },
             { id: 'ORDERS', label: 'Orders', icon: ListOrdered },
             { id: 'POSITIONS', label: 'Positions', icon: Briefcase },
+            { id: 'LOGS', label: 'Logs', icon: FileText },
           ].map((item) => {
             const Icon = item.icon;
             const active = sidebarOpen && rightPanel === item.id;
