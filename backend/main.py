@@ -930,6 +930,93 @@ def scalp_set_sl(req: ScalpActionRequest, user: dict = Depends(get_current_user)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+@app.get("/api/algo/tfc/candles")
+def get_tfc_candles(
+    underlying: str = Query("NIFTY"),
+    kind: str = Query("OPTION"),
+    strike: float = Query(0.0),
+    option_type: str = Query("CE"),
+    expiry_code: Optional[str] = Query(None),
+    tf: int = Query(1),
+    user: dict = Depends(get_current_user)
+):
+    """Fetches 2-day intraday candles for any option strike (via InstrumentMaster token) or index."""
+    from backend.instrument_master import InstrumentMaster, OptionInstrument
+    from backend.straddle_algo import straddle_algo_service
+    from datetime import datetime, timedelta
+    import pytz
+
+    ist = pytz.timezone("Asia/Kolkata")
+    now_ist = datetime.now(ist)
+    u = (underlying or "NIFTY").upper()
+    k = (kind or "OPTION").upper()
+    tf_val = max(1, min(15, int(tf or 1)))
+
+    if k == "INDEX":
+        idx_map = {
+            "NIFTY": OptionInstrument("nse_cm", "26000", "Nifty 50", "NIFTY", 0.0, "INDEX", "INDEX", 65),
+            "SENSEX": OptionInstrument("bse_cm", "1", "SENSEX", "SENSEX", 0.0, "INDEX", "INDEX", 20),
+            "BANKNIFTY": OptionInstrument("nse_cm", "26009", "Nifty Bank", "BANKNIFTY", 0.0, "INDEX", "INDEX", 30),
+        }
+        inst = idx_map.get(u, idx_map["NIFTY"])
+    else:
+        master = InstrumentMaster.get_instance()
+        exp = expiry_code
+        if not exp:
+            exps = master.get_available_expiries(u)
+            exp = exps[0]["expiry_code"] if exps else ""
+        opt = "PE" if str(option_type).upper() == "PE" else "CE"
+        inst = master.resolve_option(float(strike), opt, exp, underlying=u)
+        if not inst:
+            return {"status": "error", "message": f"Token not found for {u} {int(strike)} {opt}", "candles": []}
+
+    # Fetch last 2 working days + today
+    end_dt = now_ist
+    start_dt = (now_ist - timedelta(days=4)).replace(hour=9, minute=15, second=0, microsecond=0)
+    raw_bars = straddle_algo_service._fetch_kotak_intraday_1m_bars(inst, start_dt, end_dt, user_id=user["id"])
+
+    # Aggregate to requested timeframe if > 1m
+    candles = []
+    if tf_val == 1:
+        for b in raw_bars:
+            candles.append({
+                "time": int(b["ts"]),
+                "open": float(b["open"]),
+                "high": float(b["high"]),
+                "low": float(b["low"]),
+                "close": float(b["close"]),
+                "volume": int(b.get("volume") or 1),
+            })
+    else:
+        buckets = {}
+        sec = tf_val * 60
+        for b in raw_bars:
+            bt = (int(b["ts"]) // sec) * sec
+            if bt not in buckets:
+                buckets[bt] = {
+                    "time": bt,
+                    "open": float(b["open"]),
+                    "high": float(b["high"]),
+                    "low": float(b["low"]),
+                    "close": float(b["close"]),
+                    "volume": int(b.get("volume") or 1),
+                }
+            else:
+                cur = buckets[bt]
+                cur["high"] = max(cur["high"], float(b["high"]))
+                cur["low"] = min(cur["low"], float(b["low"]))
+                cur["close"] = float(b["close"])
+                cur["volume"] += int(b.get("volume") or 1)
+        candles = [buckets[k] for k in sorted(buckets.keys())]
+
+    return {
+        "status": "success",
+        "symbol": inst.trading_symbol,
+        "token": str(inst.token),
+        "exchange_segment": inst.exchange_segment,
+        "candles": candles,
+    }
+
 @app.get("/api/market/option-quote")
 def get_single_option_quote(
     underlying: str = Query("NIFTY"),

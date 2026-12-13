@@ -134,21 +134,22 @@ export default function TradeFromChartsPage({ onBack }) {
     return () => clearInterval(id);
   }, [fetchOptionChain]);
 
-  // Fetch candles when activeChart or timeframe changes
+  // Fetch candles via token master (/api/algo/tfc/candles) whenever activeChart or timeframe changes
   useEffect(() => {
+    if (activeChart.kind === 'OPTION' && (!activeChart.strike || activeChart.strike <= 0)) return;
     let active = true;
     const loadCandles = async () => {
       try {
-        const res = await api.getStraddleChart(underlying, timeframe, selectedExpiry || undefined, 0);
+        const res = await api.getTfcCandles(
+          activeChart.kind === 'INDEX' ? activeChart.symbol : underlying,
+          activeChart.kind,
+          activeChart.strike || 0,
+          activeChart.optionType || 'CE',
+          selectedExpiry || '',
+          timeframe
+        );
         if (!active || !res || res.status !== 'success') return;
-        let list = [];
-        if (activeChart.kind === 'INDEX') {
-          list = Array.isArray(res.candles) ? res.candles : [];
-        } else if (activeChart.optionType === 'PE') {
-          list = Array.isArray(res.pe_candles) && res.pe_candles.length > 0 ? res.pe_candles : (res.candles || []);
-        } else {
-          list = Array.isArray(res.ce_candles) && res.ce_candles.length > 0 ? res.ce_candles : (res.candles || []);
-        }
+        const list = Array.isArray(res.candles) ? res.candles : [];
         setCandles(list);
         if (list.length > 0 && tvWidgetRef.current) {
           try {
@@ -159,7 +160,7 @@ export default function TradeFromChartsPage({ onBack }) {
     };
     loadCandles();
     return () => { active = false; };
-  }, [underlying, timeframe, selectedExpiry, activeChart.symbol, activeChart.kind, activeChart.optionType]);
+  }, [underlying, timeframe, selectedExpiry, activeChart.symbol, activeChart.kind, activeChart.strike, activeChart.optionType]);
 
   // Update activeChart LTP from live option chain / spots
   useEffect(() => {
