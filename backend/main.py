@@ -956,12 +956,29 @@ def get_tfc_candles(
         if not inst:
             return {"status": "error", "message": f"Token not found in InstrumentMaster for {u} {strike} {opt}", "candles": []}
 
-        bars_1m = straddle_algo_service._fetch_kotak_historical_1m(
-            exchange_segment=inst.exchange_segment,
-            token=str(inst.token),
-            trading_symbol=inst.trading_symbol,
+        straddle_algo_service._sync_kotak_historical_straddle(
+            u=u,
+            exp_code=inst.expiry_code,
+            ce_strike=float(strike),
+            pe_strike=float(strike),
+            ce_inst=inst,
+            pe_inst=inst,
             user_id=user["id"]
         )
+        key = (u, inst.expiry_code, float(strike), float(strike))
+        series = straddle_algo_service._mem_candles.get(key, {})
+        bars_1m = [
+            {
+                "ts": int(ts_k),
+                "open": float(v.get("ce_open") or 0),
+                "high": float(v.get("ce_high") or 0),
+                "low": float(v.get("ce_low") or 0),
+                "close": float(v.get("ce_close") or 0),
+                "volume": float(v.get("ce_vol") or 1),
+            }
+            for ts_k, v in sorted(series.items())
+            if float(v.get("ce_close") or 0) > 0
+        ]
         if not bars_1m:
             return {"status": "success", "token": str(inst.token), "symbol": inst.trading_symbol, "candles": []}
 
