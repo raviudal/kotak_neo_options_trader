@@ -954,7 +954,7 @@ def get_tfc_candles(
         master = InstrumentMaster.get_instance()
         exp_code = expiry_code
         if not exp_code:
-            exps = master.get_expiries(u)
+            exps = master.get_sorted_expiries(u)
             exp_code = exps[0]["expiry_code"] if exps else ""
         inst = master.resolve_option(float(strike), opt, exp_code, underlying=u)
         if not inst:
