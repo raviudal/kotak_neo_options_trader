@@ -19,7 +19,7 @@ import { api } from '../services/api';
  * - Live Option Chain on the right with dynamic Spot/ATM divider -> clicking any CE/PE opens its chart
  * - Paper & Real trading with native TV PositionLine (Entry + live P&L + Close) & draggable SL/Target
  */
-export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltpCache = {} }) {
+export default function TradeFromChartsPage({ onBack }) {
   const [underlying, setUnderlying] = useState('NIFTY');
   const [expiries, setExpiries] = useState([]);
   const [selectedExpiry, setSelectedExpiry] = useState('');
@@ -137,6 +137,7 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
   // Fetch candles for any clicked strike or index via InstrumentMaster token lookup
   useEffect(() => {
     let active = true;
+    setCandles([]);
     const loadCandles = async () => {
       try {
         const params = new URLSearchParams({
@@ -161,23 +162,7 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
     return () => { active = false; };
   }, [underlying, timeframe, selectedExpiry, activeChart.symbol, activeChart.kind, activeChart.optionType, activeChart.strike]);
 
-  // Overlay live WebSocket ltpCache onto spots and activeChart
-  useEffect(() => {
-    if (niftyData?.ltp > 0) {
-      setSpots((prev) => ({
-        ...prev,
-        NIFTY: { ltp: Number(niftyData.ltp), change: Number(niftyData.change || 0), pct: Number(niftyData.pct || 0) },
-      }));
-    }
-    if (sensexData?.ltp > 0) {
-      setSpots((prev) => ({
-        ...prev,
-        SENSEX: { ltp: Number(sensexData.ltp), change: Number(sensexData.change || 0), pct: Number(sensexData.pct || 0) },
-      }));
-    }
-  }, [niftyData, sensexData]);
-
-  // Update activeChart LTP from live WebSocket ltpCache / option chain / spots
+  // Update activeChart LTP from live option chain / spots
   useEffect(() => {
     if (activeChart.kind === 'INDEX') {
       const s = spots[activeChart.symbol]?.ltp || 0;
@@ -188,14 +173,12 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
     }
     const row = optionChain.find((r) => Number(r.strike) === Number(activeChart.strike));
     if (row) {
-      const legObj = activeChart.optionType === 'PE' ? row.pe : row.ce;
-      const wsPx = legObj?.token ? Number(ltpCache[String(legObj.token)]?.ltp || ltpCache[legObj.token] || 0) : 0;
-      const ltp = wsPx > 0 ? wsPx : (Number(legObj?.ltp) || 0);
+      const ltp = Number(activeChart.optionType === 'PE' ? row.pe?.ltp : row.ce?.ltp) || 0;
       if (ltp > 0 && ltp !== activeChart.ltp) {
         setActiveChart((prev) => ({ ...prev, ltp }));
       }
     }
-  }, [optionChain, spots, ltpCache, activeChart.kind, activeChart.symbol, activeChart.strike, activeChart.optionType]);
+  }, [optionChain, spots, activeChart.kind, activeChart.symbol, activeChart.strike, activeChart.optionType]);
 
   // Ensure TradingView loads candles whenever both tvReady and candles are ready
   useEffect(() => {
@@ -617,7 +600,7 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
             <div className="flex items-center gap-2">
               <span className="px-2.5 py-1 rounded bg-slate-800 text-xs font-black font-mono text-white">
                 {activeChart.kind === 'OPTION' && activeChart.strike > 0
-                  ? `${underlying} ${activeChart.strike} ${activeChart.optionType} (${expiries.find((e) => e.expiry_code === selectedExpiry)?.display || selectedExpiry || 'Weekly'})`
+                  ? `${underlying} ${activeChart.strike} ${activeChart.optionType}${selectedExpiry ? ` (${selectedExpiry})` : ''}`
                   : activeChart.symbol}
               </span>
               <span className="text-xs font-mono font-bold text-emerald-400">
@@ -734,11 +717,6 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
                     const isCeActive = activeChart.kind === 'OPTION' && activeChart.strike === strike && activeChart.optionType === 'CE';
                     const isPeActive = activeChart.kind === 'OPTION' && activeChart.strike === strike && activeChart.optionType === 'PE';
 
-                    const ceWs = row.ce?.token ? Number(ltpCache[String(row.ce.token)]?.ltp || ltpCache[row.ce.token] || 0) : 0;
-                    const peWs = row.pe?.token ? Number(ltpCache[String(row.pe.token)]?.ltp || ltpCache[row.pe.token] || 0) : 0;
-                    const ceLtpLive = ceWs > 0 ? ceWs : Number(row.ce?.ltp || 0);
-                    const peLtpLive = peWs > 0 ? peWs : Number(row.pe?.ltp || 0);
-
                     return (
                       <React.Fragment key={strike}>
                         <div className="grid grid-cols-3 items-center hover:bg-slate-800/40">
@@ -749,11 +727,11 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
                               symbol: row.ce?.trading_symbol || `${underlying}${strike}CE`,
                               strike,
                               optionType: 'CE',
-                              ltp: ceLtpLive,
+                              ltp: Number(row.ce?.ltp || 0),
                             })}
                             className={`px-3 py-2 text-left cursor-pointer ${isCeActive ? 'bg-blue-600/25 text-blue-300 font-black' : 'text-emerald-400'}`}
                           >
-                            {ocTab === 'LTP' ? ceLtpLive.toFixed(2) : Number(row.ce?.oi || 0).toLocaleString('en-IN')}
+                            {ocTab === 'LTP' ? Number(row.ce?.ltp || 0).toFixed(2) : Number(row.ce?.oi || 0).toLocaleString('en-IN')}
                           </button>
                           <div className="text-center font-black text-slate-200 py-2 bg-slate-900/30">
                             {strike}
@@ -765,11 +743,11 @@ export default function TradeFromChartsPage({ onBack, niftyData, sensexData, ltp
                               symbol: row.pe?.trading_symbol || `${underlying}${strike}PE`,
                               strike,
                               optionType: 'PE',
-                              ltp: peLtpLive,
+                              ltp: Number(row.pe?.ltp || 0),
                             })}
                             className={`px-3 py-2 text-right cursor-pointer ${isPeActive ? 'bg-blue-600/25 text-blue-300 font-black' : 'text-rose-400'}`}
                           >
-                            {ocTab === 'LTP' ? peLtpLive.toFixed(2) : Number(row.pe?.oi || 0).toLocaleString('en-IN')}
+                            {ocTab === 'LTP' ? Number(row.pe?.ltp || 0).toFixed(2) : Number(row.pe?.oi || 0).toLocaleString('en-IN')}
                           </button>
                         </div>
                         {showSpotDivider && (

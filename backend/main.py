@@ -956,16 +956,19 @@ def get_tfc_candles(
         if not inst:
             return {"status": "error", "message": f"Token not found in InstrumentMaster for {u} {strike} {opt}", "candles": []}
 
+        # Use distinct cache key for CE vs PE so they never collide
+        ce_k = float(strike) if opt == "CE" else -float(strike)
+        pe_k = float(strike) if opt == "PE" else -float(strike)
         straddle_algo_service._sync_kotak_historical_straddle(
             u=u,
             exp_code=inst.expiry_code,
-            ce_strike=float(strike),
-            pe_strike=float(strike),
+            ce_strike=ce_k,
+            pe_strike=pe_k,
             ce_inst=inst,
             pe_inst=inst,
             user_id=user["id"]
         )
-        key = (u, inst.expiry_code, float(strike), float(strike))
+        key = (u, inst.expiry_code, ce_k, pe_k)
         series = straddle_algo_service._mem_candles.get(key, {})
         bars_1m = [
             {
