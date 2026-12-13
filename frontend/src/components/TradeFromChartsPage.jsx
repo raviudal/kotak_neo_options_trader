@@ -146,11 +146,7 @@ export default function TradeFromChartsPage({ onBack }) {
           tf: String(timeframe || 1),
         });
         if (selectedExpiry) params.set('expiry_code', selectedExpiry);
-        const token = localStorage.getItem('neotrader_token') || '';
-        const resp = await fetch(`/api/algo/tfc/candles?${params.toString()}`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        const res = await resp.json();
+        const res = await api.getTfcCandles(params.toString());
         if (!active || !res || res.status !== 'success') return;
         const list = Array.isArray(res.candles) ? res.candles : [];
         setCandles(list);

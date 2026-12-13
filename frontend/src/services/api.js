@@ -113,8 +113,7 @@ export const api = {
   stopStraddle920: (payload) => apiRequest("/api/algo/straddle-920/stop", { method: "POST", body: JSON.stringify(payload) }),
   setStraddle920TradeMode: (payload) => apiRequest("/api/algo/straddle-920/trade-mode", { method: "POST", body: JSON.stringify(payload) }),
   getScalpState: (underlying = "NIFTY") => apiRequest(`/api/algo/scalp/state?underlying=${encodeURIComponent(underlying)}`),
-  getTfcCandles: (underlying = "NIFTY", kind = "OPTION", strike = 0, optionType = "CE", expiryCode = "", tf = 1) =>
-    apiRequest(`/api/algo/tfc/candles?underlying=${encodeURIComponent(underlying)}&kind=${encodeURIComponent(kind)}&strike=${encodeURIComponent(strike)}&option_type=${encodeURIComponent(optionType)}&expiry_code=${encodeURIComponent(expiryCode || "")}&tf=${encodeURIComponent(tf)}`),
+  getTfcCandles: (params) => apiRequest(`/api/algo/tfc/candles?${params}`),
   getScalpHistory: (days = 30, underlying = "") => apiRequest(`/api/algo/scalp/history?days=${encodeURIComponent(days)}${underlying ? `&underlying=${encodeURIComponent(underlying)}` : ''}`),
   scalpBuy: (payload) => apiRequest("/api/algo/scalp/buy", { method: "POST", body: JSON.stringify(payload) }),
   scalpSell: (payload) => apiRequest("/api/algo/scalp/sell", { method: "POST", body: JSON.stringify(payload) }),
