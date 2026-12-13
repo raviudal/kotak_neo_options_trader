@@ -134,20 +134,23 @@ export default function TradeFromChartsPage({ onBack }) {
     return () => clearInterval(id);
   }, [fetchOptionChain]);
 
-  // Fetch candles via token master (/api/algo/tfc/candles) whenever activeChart or timeframe changes
+  // Fetch candles for any clicked strike or index via InstrumentMaster token lookup
   useEffect(() => {
-    if (activeChart.kind === 'OPTION' && (!activeChart.strike || activeChart.strike <= 0)) return;
     let active = true;
     const loadCandles = async () => {
       try {
-        const res = await api.getTfcCandles(
-          activeChart.kind === 'INDEX' ? activeChart.symbol : underlying,
-          activeChart.kind,
-          activeChart.strike || 0,
-          activeChart.optionType || 'CE',
-          selectedExpiry || '',
-          timeframe
-        );
+        const params = new URLSearchParams({
+          underlying,
+          option_type: activeChart.kind === 'INDEX' ? 'INDEX' : activeChart.optionType,
+          strike: String(activeChart.strike || 0),
+          tf: String(timeframe || 1),
+        });
+        if (selectedExpiry) params.set('expiry_code', selectedExpiry);
+        const token = localStorage.getItem('neotrader_token') || '';
+        const resp = await fetch(`/api/algo/tfc/candles?${params.toString()}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const res = await resp.json();
         if (!active || !res || res.status !== 'success') return;
         const list = Array.isArray(res.candles) ? res.candles : [];
         setCandles(list);
@@ -160,7 +163,7 @@ export default function TradeFromChartsPage({ onBack }) {
     };
     loadCandles();
     return () => { active = false; };
-  }, [underlying, timeframe, selectedExpiry, activeChart.symbol, activeChart.kind, activeChart.strike, activeChart.optionType]);
+  }, [underlying, timeframe, selectedExpiry, activeChart.symbol, activeChart.kind, activeChart.optionType, activeChart.strike]);
 
   // Update activeChart LTP from live option chain / spots
   useEffect(() => {
@@ -205,12 +208,10 @@ export default function TradeFromChartsPage({ onBack }) {
     try { sub(nextBar); } catch {}
   }, [activeChart.ltp, timeframe]);
 
-  const hasCandles = candles.length > 0;
-
-  // Initialize TradingView Advanced Charting Library once candles are loaded
+  // Initialize TradingView Advanced Charting Library
   useEffect(() => {
     const container = tvContainerRef.current;
-    if (!container || !hasCandles || !window.TradingView || !window.TradingView.widget) return;
+    if (!container || !window.TradingView || !window.TradingView.widget) return;
     setTvReady(false);
 
     const symName = activeChart.symbol || underlying;
@@ -311,7 +312,7 @@ export default function TradeFromChartsPage({ onBack }) {
       try { widget.remove(); } catch {}
       tvWidgetRef.current = null;
     };
-  }, [activeChart.symbol, timeframe, underlying, hasCandles]);
+  }, [activeChart.symbol, timeframe, underlying]);
 
   // Poll backend scalp state (Paper & Real positions + orders)
   const fetchScalpState = useCallback(async () => {

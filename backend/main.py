@@ -933,6 +933,68 @@ def scalp_set_sl(req: ScalpActionRequest, user: dict = Depends(get_current_user)
 @app.get("/api/algo/tfc/candles")
 def get_tfc_candles(
     underlying: str = Query("NIFTY"),
+    option_type: str = Query("CE"),
+    strike: float = Query(0.0),
+    expiry_code: Optional[str] = Query(None),
+    tf: int = Query(1),
+    user: dict = Depends(get_current_user)
+):
+    from backend.instrument_master import InstrumentMaster
+    from backend.straddle_algo import straddle_algo_service
+    u = underlying.upper() if underlying.upper() in ("NIFTY", "SENSEX", "BANKNIFTY") else "NIFTY"
+    opt = str(option_type or "CE").upper()
+    tf_val = max(1, min(15, int(tf or 1)))
+    try:
+        if opt == "INDEX" or strike <= 0:
+            res = straddle_algo_service.get_straddle_chart_data(
+                "SENSEX" if u == "SENSEX" else "NIFTY", tf=tf_val, expiry_code=expiry_code, strike_offset=0, user_id=user["id"]
+            )
+            return {"status": "success", "candles": res.get("candles") or []}
+
+        master = InstrumentMaster.get_instance()
+        exp_code = expiry_code
+        if not exp_code:
+            exps = straddle_algo_service.get_available_expiries(u)
+            exp_code = exps[0]["expiry_code"] if exps else ""
+        inst = master.resolve_option(float(strike), opt, exp_code, underlying=u)
+        if not inst:
+            return {"status": "error", "message": f"Token not found in InstrumentMaster for {u} {strike} {opt}", "candles": []}
+
+        bars_1m = straddle_algo_service._fetch_kotak_historical_1m(
+            exchange_segment=inst.exchange_segment,
+            token=str(inst.token),
+            trading_symbol=inst.trading_symbol,
+            user_id=user["id"]
+        )
+        if not bars_1m:
+            return {"status": "success", "token": str(inst.token), "symbol": inst.trading_symbol, "candles": []}
+
+        if tf_val == 1:
+            candles = [{"time": int(b["ts"]), "open": float(b["open"]), "high": float(b["high"]), "low": float(b["low"]), "close": float(b["close"]), "volume": float(b.get("volume") or 1)} for b in bars_1m]
+        else:
+            candles = []
+            bucket_sec = tf_val * 60
+            cur = None
+            for b in bars_1m:
+                bt = (int(b["ts"]) // bucket_sec) * bucket_sec
+                if cur is None or cur["time"] != bt:
+                    if cur is not None:
+                        candles.append(cur)
+                    cur = {"time": bt, "open": float(b["open"]), "high": float(b["high"]), "low": float(b["low"]), "close": float(b["close"]), "volume": float(b.get("volume") or 1)}
+                else:
+                    cur["high"] = max(cur["high"], float(b["high"]))
+                    cur["low"] = min(cur["low"], float(b["low"]))
+                    cur["close"] = float(b["close"])
+                    cur["volume"] += float(b.get("volume") or 0)
+            if cur is not None:
+                candles.append(cur)
+        return {"status": "success", "token": str(inst.token), "symbol": inst.trading_symbol, "candles": candles}
+    except Exception as e:
+        return {"status": "error", "message": str(e), "candles": []}
+
+@app.get("/api/algo/tfc/candles")
+def get_tfc_candles(
+    underlying: str = Query("NIFTY"),
     kind: str = Query("OPTION"),
     strike: float = Query(0.0),
     option_type: str = Query("CE"),
