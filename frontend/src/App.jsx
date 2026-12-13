@@ -248,7 +248,12 @@ export default function App() {
     return (
       <>
         {updateBanner}
-        <TradeFromChartsPage onBack={() => navigateToPage('TERMINAL')} />
+        <TradeFromChartsPage
+          onBack={() => navigateToPage('TERMINAL')}
+          niftyData={niftyData}
+          sensexData={sensexData}
+          ltpCache={ltpCache}
+        />
       </>
     );
   }
