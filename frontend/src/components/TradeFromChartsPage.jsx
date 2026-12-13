@@ -118,10 +118,10 @@ export default function TradeFromChartsPage({ onBack }) {
           if (!atmRow) return prev;
           return {
             kind: 'OPTION',
-            symbol: atmRow.ce_symbol || `${underlying}${atmRow.strike}CE`,
+            symbol: atmRow.ce?.trading_symbol || `${underlying}${atmRow.strike}CE`,
             strike: Number(atmRow.strike),
             optionType: 'CE',
-            ltp: Number(atmRow.ce_ltp || 0),
+            ltp: Number(atmRow.ce?.ltp || 0),
           };
         });
       }
@@ -172,12 +172,21 @@ export default function TradeFromChartsPage({ onBack }) {
     }
     const row = optionChain.find((r) => Number(r.strike) === Number(activeChart.strike));
     if (row) {
-      const ltp = Number(activeChart.optionType === 'PE' ? row.pe_ltp : row.ce_ltp) || 0;
+      const ltp = Number(activeChart.optionType === 'PE' ? row.pe?.ltp : row.ce?.ltp) || 0;
       if (ltp > 0 && ltp !== activeChart.ltp) {
         setActiveChart((prev) => ({ ...prev, ltp }));
       }
     }
   }, [optionChain, spots, activeChart.kind, activeChart.symbol, activeChart.strike, activeChart.optionType]);
+
+  // Ensure TradingView loads candles whenever both tvReady and candles are ready
+  useEffect(() => {
+    if (tvReady && candles.length > 0 && tvWidgetRef.current) {
+      try {
+        tvWidgetRef.current.activeChart().resetData();
+      } catch {}
+    }
+  }, [tvReady, candles]);
 
   // Push live tick to TradingView chart
   useEffect(() => {
@@ -710,14 +719,14 @@ export default function TradeFromChartsPage({ onBack }) {
                             type="button"
                             onClick={() => setActiveChart({
                               kind: 'OPTION',
-                              symbol: row.ce_symbol || `${underlying}${strike}CE`,
+                              symbol: row.ce?.trading_symbol || `${underlying}${strike}CE`,
                               strike,
                               optionType: 'CE',
-                              ltp: Number(row.ce_ltp || 0),
+                              ltp: Number(row.ce?.ltp || 0),
                             })}
                             className={`px-3 py-2 text-left cursor-pointer ${isCeActive ? 'bg-blue-600/25 text-blue-300 font-black' : 'text-emerald-400'}`}
                           >
-                            {ocTab === 'LTP' ? Number(row.ce_ltp || 0).toFixed(2) : (row.ce_oi || 0).toLocaleString('en-IN')}
+                            {ocTab === 'LTP' ? Number(row.ce?.ltp || 0).toFixed(2) : Number(row.ce?.oi || 0).toLocaleString('en-IN')}
                           </button>
                           <div className="text-center font-black text-slate-200 py-2 bg-slate-900/30">
                             {strike}
@@ -726,14 +735,14 @@ export default function TradeFromChartsPage({ onBack }) {
                             type="button"
                             onClick={() => setActiveChart({
                               kind: 'OPTION',
-                              symbol: row.pe_symbol || `${underlying}${strike}PE`,
+                              symbol: row.pe?.trading_symbol || `${underlying}${strike}PE`,
                               strike,
                               optionType: 'PE',
-                              ltp: Number(row.pe_ltp || 0),
+                              ltp: Number(row.pe?.ltp || 0),
                             })}
                             className={`px-3 py-2 text-right cursor-pointer ${isPeActive ? 'bg-blue-600/25 text-blue-300 font-black' : 'text-rose-400'}`}
                           >
-                            {ocTab === 'LTP' ? Number(row.pe_ltp || 0).toFixed(2) : (row.pe_oi || 0).toLocaleString('en-IN')}
+                            {ocTab === 'LTP' ? Number(row.pe?.ltp || 0).toFixed(2) : Number(row.pe?.oi || 0).toLocaleString('en-IN')}
                           </button>
                         </div>
                         {showSpotDivider && (
